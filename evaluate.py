@@ -7,9 +7,9 @@ import argparse
 import numpy as np
 import torch
 
-from agent import PPOAgent
-from config import ALL_CATEGORIES, TRAIN_CATEGORIES, EnvConfig
-from env import CBFNavEnv
+from src.agent import PPOAgent
+from src.config import ALL_CATEGORIES, TRAIN_CATEGORIES, EnvConfig
+from src.env import CBFNavEnv
 
 
 def run_episodes(agent, env, category_index, num_episodes, apply_filter, base_seed=10_000):

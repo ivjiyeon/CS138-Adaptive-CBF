@@ -16,10 +16,10 @@ from dataclasses import asdict
 import numpy as np
 import torch
 
-from agent import PPOAgent, PPOConfig, RolloutBuffer
-from config import ALL_CATEGORIES, TRAIN_CATEGORIES, EnvConfig
-from curriculum import Curriculum
-from env import CBFNavEnv
+from src.agent import PPOAgent, PPOConfig, RolloutBuffer
+from src.config import ALL_CATEGORIES, TRAIN_CATEGORIES, EnvConfig
+from src.curriculum import Curriculum
+from src.env import CBFNavEnv
 from evaluate import run_episodes
 
 # Metrics averaged over seen / held-out category groups and written to the CSV log.
