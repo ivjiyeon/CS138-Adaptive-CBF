@@ -18,10 +18,10 @@ Usage:
 
 Files written (the results folder mirrors the runs folder, see src/paths.py):
     runs/protocol/dim<D>/<policy>/seed<N>/       model.pt, metrics.csv, train_losses.csv, final_evaluation.csv
-    results/protocol/dim<D>/dim<D>_protocol_report.md      tables for the three stages (mean +- std over seeds)
-    results/protocol/dim<D>/dim<D>_protocol_summary.csv    the same numbers as CSV
-    results/protocol/dim<D>/dim<D>_protocol_comparison.png bars per category, both policies, filter off / on
-    results/protocol/dim<D>/dim<D>_*.png                   learning curves, training / evaluation loss plots, ...
+    results/protocol/dim<D>/protocol_report.md      tables for the three stages
+    results/protocol/dim<D>/protocol_summary.csv    the same numbers as CSV
+    results/protocol/dim<D>/protocol_comparison.png bars per category, both policies
+    results/protocol/dim<D>/<policy>/               policy-specific learning/loss plots
     (per-run evaluation and trajectory figures: analyze_runs.sh)
 """
 import argparse
@@ -421,15 +421,18 @@ def write_report_files(arguments):
     report_lines = build_report(arguments, results)
     results_dir = resolve_results_dir(arguments)
     os.makedirs(results_dir, exist_ok=True)
-    report_path = os.path.join(results_dir, f"dim{arguments.space_dim}_protocol_report.md")
+    report_path = os.path.join(results_dir, "protocol_report.md")
     with open(report_path, "w") as report_file:
         report_file.write("\n".join(report_lines) + "\n")
     print("\n".join(report_lines))
     print("saved", report_path)
     print("saved", write_summary_csv(arguments, results, os.path.join(
-        results_dir, f"dim{arguments.space_dim}_protocol_summary.csv")))
+        results_dir, "protocol_summary.csv")))
     print("saved", plot_protocol_comparison(results, arguments.space_dim, results_dir))
-    make_all_plots(arguments.runs_dir, arguments.space_dim, results_dir)
+    for policy_name in POLICY_NAMES:
+        policy_results_dir = os.path.join(results_dir, policy_name)
+        make_all_plots(arguments.runs_dir, arguments.space_dim, policy_results_dir,
+                       method_names=(policy_name,))
 
 
 def main():

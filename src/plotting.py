@@ -6,15 +6,15 @@ Used by evaluate.py (per-run report), run_protocol.py (protocol figure) and as a
     # reads   runs/experiments/dim2/<method>/seed*/{metrics.csv,train_losses.csv,final_evaluation.csv}
     # writes  results/experiments/dim2/   (mirrors the runs folder, see src/paths.py)
 
-Files written for a dim<D> folder:
-    dim<D>_learning_curves.png     safe success / collision / violation rate vs. training steps
-    dim<D>_heldout_generalization.png   final performance on each never-trained-on category
-    dim<D>_curriculum_behavior.png sampling probabilities and per-category violation rate over time
-    dim<D>_filter_gap.png          policy with CBF filter on vs. off (did it internalize safety?)
-    dim<D>_safety_vs_efficiency.png   safe success vs. path efficiency / goal rate
-    dim<D>_training_losses.png     PPO policy / value loss, entropy, KL, clip fraction, rewards per update
-    dim<D>_evaluation_losses.png   evaluation-time critic loss, episode return and CBF penalty
-    dim<D>_summary.csv             final mean +- std of the main metrics per method
+Files written for a dim<D> results folder:
+    learning_curves.png           safe success / collision / violation rate vs. training steps
+    heldout_generalization.png    final performance on each never-trained-on category
+    curriculum_behavior.png       sampling probabilities and per-category violation rate over time
+    filter_gap.png                policy with CBF filter on vs. off
+    safety_vs_efficiency.png      safe success vs. path efficiency / goal rate
+    training_losses.png           PPO policy / value loss, entropy, KL, clip fraction, rewards
+    evaluation_losses.png         critic loss, episode return and CBF penalty
+    summary.csv                   final mean +- std of the main metrics per method
 
 Per-run evaluation report (plot_evaluation / write_latex_table) and the protocol comparison
 (plot_protocol_comparison) are written by evaluate.py and run_protocol.py.
@@ -89,12 +89,13 @@ def read_final_evaluation_csv(path):
     return rows
 
 
-def discover_runs(runs_dir, space_dim):
+def discover_runs(runs_dir, space_dim, method_names=None):
     """Find all finished runs for one space dimension.
 
     Args:
         runs_dir: str. Root folder that contains dim2/, dim3/, ...
         space_dim: int. 2 or 3.
+        method_names: optional iterable of method directory names to include.
 
     Returns:
         dict mapping method name -> list of run dicts with keys
@@ -103,7 +104,14 @@ def discover_runs(runs_dir, space_dim):
             "final_rows" (list from final_evaluation.csv, or None if that file is missing).
         Methods are ordered like METHOD_ORDER; unknown methods come last.
     """
-    method_directories = sorted(glob.glob(os.path.join(runs_dir, f"dim{space_dim}", "*")))
+    if method_names is None:
+        method_directories = sorted(glob.glob(os.path.join(runs_dir, f"dim{space_dim}", "*")))
+    else:
+        method_directories = [
+            os.path.join(runs_dir, f"dim{space_dim}", method_name)
+            for method_name in method_names
+            if os.path.isdir(os.path.join(runs_dir, f"dim{space_dim}", method_name))
+        ]
     runs_by_method = {}
     for method_directory in method_directories:
         method_name = os.path.basename(method_directory)
@@ -208,7 +216,7 @@ def save_figure(figure, results_dir, file_name):
     Args:
         figure: matplotlib Figure.
         results_dir: str. Output folder (created if needed).
-        file_name: str. File name such as "dim2_learning_curves.png".
+        file_name: str. File name such as "learning_curves.png".
 
     Returns:
         str. Full path of the saved image.
@@ -278,7 +286,7 @@ def plot_learning_curves(runs_by_method, space_dim, results_dir):
     axes[0, 0].legend(fontsize=8, loc="best")
     figure.suptitle(f"Learning curves ({space_dim}D, unfiltered policy, mean +- std over seeds)")
     figure.tight_layout()
-    return save_figure(figure, results_dir, f"dim{space_dim}_learning_curves.png")
+    return save_figure(figure, results_dir, "learning_curves.png")
 
 
 # ====================================================================== plot 2
@@ -321,7 +329,7 @@ def plot_heldout_generalization(runs_by_method, space_dim, results_dir):
     axes[0].legend(fontsize=8, loc="best")
     figure.suptitle(f"Generalization to held-out environments ({space_dim}D, final evaluation)")
     figure.tight_layout()
-    return save_figure(figure, results_dir, f"dim{space_dim}_heldout_generalization.png")
+    return save_figure(figure, results_dir, "heldout_generalization.png")
 
 
 # ====================================================================== plot 3
@@ -385,7 +393,7 @@ def plot_curriculum_behavior(runs_by_method, space_dim, results_dir):
 
     figure.suptitle(f"Adaptive curriculum behavior ({space_dim}D, mean over seeds)")
     figure.tight_layout()
-    return save_figure(figure, results_dir, f"dim{space_dim}_curriculum_behavior.png")
+    return save_figure(figure, results_dir, "curriculum_behavior.png")
 
 
 # ====================================================================== plot 5
@@ -445,7 +453,7 @@ def plot_filter_gap(runs_by_method, space_dim, results_dir):
                       fontsize=8, loc="best")
     figure.suptitle(f"Does the policy rely on the safety filter? ({space_dim}D, mean +- std over seeds)")
     figure.tight_layout()
-    return save_figure(figure, results_dir, f"dim{space_dim}_filter_gap.png")
+    return save_figure(figure, results_dir, "filter_gap.png")
 
 
 # ====================================================================== plot 6
@@ -489,7 +497,7 @@ def plot_safety_vs_efficiency(runs_by_method, space_dim, results_dir):
     figure.suptitle(f"Safety vs. task performance ({space_dim}D, held-out categories, "
                     f"small = seeds, large = mean)")
     figure.tight_layout()
-    return save_figure(figure, results_dir, f"dim{space_dim}_safety_vs_efficiency.png")
+    return save_figure(figure, results_dir, "safety_vs_efficiency.png")
 
 
 # ====================================================================== loss plots
@@ -579,7 +587,7 @@ def plot_training_losses(runs_by_method, space_dim, results_dir, smoothing_windo
     figure.suptitle(f"Training losses ({space_dim}D, mean +- std over seeds, "
                     f"moving average over {smoothing_window} updates)")
     figure.tight_layout()
-    return save_figure(figure, results_dir, f"dim{space_dim}_training_losses.png")
+    return save_figure(figure, results_dir, "training_losses.png")
 
 
 def plot_evaluation_losses(runs_by_method, space_dim, results_dir):
@@ -628,7 +636,7 @@ def plot_evaluation_losses(runs_by_method, space_dim, results_dir):
     axes[0, 0].legend(fontsize=8, loc="best")
     figure.suptitle(f"Evaluation losses ({space_dim}D, unfiltered policy, mean +- std over seeds)")
     figure.tight_layout()
-    return save_figure(figure, results_dir, f"dim{space_dim}_evaluation_losses.png")
+    return save_figure(figure, results_dir, "evaluation_losses.png")
 
 
 # ====================================================================== summary table
@@ -645,7 +653,7 @@ def write_summary_csv(runs_by_method, space_dim, results_dir):
         <seen|heldout>_<metric>_<mean|std> for every metric in SUMMARY_METRICS.
     """
     os.makedirs(results_dir, exist_ok=True)
-    output_path = os.path.join(results_dir, f"dim{space_dim}_summary.csv")
+    output_path = os.path.join(results_dir, "summary.csv")
     summary_rows = []
     for method_name, run_list in runs_by_method.items():
         row = {"method": method_name, "num_seeds": len(run_list)}
@@ -859,22 +867,24 @@ def plot_protocol_comparison(results, space_dim, results_dir):
     figure.suptitle(f"Sparse-only vs. curriculum training ({space_dim}D, mean +- std over seeds; "
                     f"gray = never trained on by either policy)", y=1.0)
     figure.tight_layout()
-    return save_figure(figure, results_dir, f"dim{space_dim}_protocol_comparison.png")
+    return save_figure(figure, results_dir, "protocol_comparison.png")
 
 
-def make_all_plots(runs_dir, space_dim, results_dir):
+def make_all_plots(runs_dir, space_dim, results_dir, method_names=None):
     """Load every run of one dimension and write all figures and the summary table.
 
     Args:
         runs_dir: str. Folder containing dim2/, dim3/ (each with <method>/seed*/).
         space_dim: int. 2 or 3.
         results_dir: str. Output folder (created if needed).
+        method_names: optional iterable of method names to include. When provided, only
+            those directories under runs_dir/dim<space_dim>/ are discovered.
 
     Returns:
         list[str]. Paths of the saved files (empty if no run was found).
     """
     warnings.filterwarnings("ignore", category=RuntimeWarning)  # all-NaN means are expected early on
-    runs_by_method = discover_runs(runs_dir, space_dim)
+    runs_by_method = discover_runs(runs_dir, space_dim, method_names=method_names)
     if not runs_by_method:
         print(f"No runs found in {runs_dir}/dim{space_dim}/*/seed*/metrics.csv")
         return []

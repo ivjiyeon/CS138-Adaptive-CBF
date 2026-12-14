@@ -108,14 +108,6 @@ def run_episodes(agent, env, category_index, num_episodes, apply_filter, base_se
     }
 
 
-
-
-
-
-
-
-
-
 def trained_category_names(checkpoint):
     """Names of the categories a saved policy was trained on.
 
@@ -147,7 +139,11 @@ def evaluate_all_categories(agent, env, num_episodes, trained_names, verbose=Fal
     """
     result_rows = []
     if verbose:
-        print(f"{'category':26s} {'filter':6s} {'collis':>7s} {'goal':>6s} {'safe':>6s} "
+        category_label_width = max(
+            len(category.name) + (0 if category.name in trained_names else len(" (not trained on)"))
+            for category in ALL_CATEGORIES
+        )
+        print(f"{'category':{category_label_width}s} {'filter':6s} {'collis':>7s} {'goal':>6s} {'safe':>6s} "
               f"{'viol_rt':>8s} {'viol_mag':>9s} {'interv':>7s} {'pathEff':>8s}")
     for category_index, category in enumerate(ALL_CATEGORIES):
         is_seen = category.name in trained_names
@@ -159,7 +155,7 @@ def evaluate_all_categories(agent, env, num_episodes, trained_names, verbose=Fal
                                 "filter": "on" if filter_enabled else "off", **result})
             if verbose:
                 label = category.name + ("" if is_seen else " (not trained on)")
-                print(f"{label:26s} {'on' if filter_enabled else 'off':6s} "
+                print(f"{label:{category_label_width}s} {'on' if filter_enabled else 'off':6s} "
                       f"{result['collision_rate']:7.2f} {result['goal_rate']:6.2f} "
                       f"{result['safe_success']:6.2f} {result['violation_rate']:8.3f} "
                       f"{result['violation_magnitude']:9.3f} {result['intervention_magnitude']:7.3f} "

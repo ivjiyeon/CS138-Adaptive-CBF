@@ -205,8 +205,8 @@ python -m src.plotting --runs_dir runs/experiments --space_dim 2   # comparison 
 
 `python -m src.plotting` writes learning curves, held-out generalization, curriculum behavior, filter-on/off gap, safety-vs-efficiency, a summary CSV, and two loss figures:
 
-- `dim2_training_losses.png`: policy loss, value loss, entropy, policy std, approximate KL, clip fraction, mean task / CBF reward per update.
-- `dim2_evaluation_losses.png`: evaluation-time critic loss (MSE between the critic's value estimates and the
+- `training_losses.png`: policy loss, value loss, entropy, policy std, approximate KL, clip fraction, mean task / CBF reward per update.
+- `evaluation_losses.png`: evaluation-time critic loss (MSE between the critic's value estimates and the
   discounted returns actually obtained by the unfiltered policy), mean episode return, and mean per-step CBF penalty.
 
 ## Protocol: sparse-only -> dense -> curriculum
@@ -224,9 +224,10 @@ sbatch run_protocol.sbatch                                            # or on th
 bash analyze_runs.sh runs/protocol/dim2                               # after all tasks finished (report + all figures)
 ```
 
-Outputs: `runs/protocol/dim2/<sparse_only|curriculum>/seed*/`, and in `results/protocol/dim2/` the Markdown
-report `dim2_protocol_report.md` (tables for each stage, mean ± std over seeds), `dim2_protocol_summary.csv`,
-`dim2_protocol_comparison.png`, plus the learning-curve and loss figures of both policies. The per-run evaluation and
+Outputs: `runs/protocol/dim2/<sparse_only|curriculum>/seed*/`. In `results/protocol/dim2/`, the Markdown
+report `protocol_report.md` (tables for each stage, mean ± std over seeds), `protocol_summary.csv`, and
+`protocol_comparison.png` are written. Policy-specific learning-curve and loss figures are written to
+`results/protocol/dim2/sparse_only/` and `results/protocol/dim2/curriculum/`. The per-run evaluation and
 trajectory figures are in `results/protocol/dim2/<policy>/seed<N>/`.
 
 ## Experiment scripts
