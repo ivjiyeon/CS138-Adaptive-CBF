@@ -14,14 +14,15 @@ Usage:
     python run_protocol.py --mode all --seeds 3 --total_steps 1000000     # everything, sequentially
     python run_protocol.py --mode train --policy sparse_only --seed 0     # one job (see run_protocol.sbatch)
     python run_protocol.py --mode train --policy curriculum  --seed 0
-    python run_protocol.py --mode report --seeds 3                        # aggregate finished runs
+    python run_protocol.py --mode report                                  # aggregate finished runs (seeds auto-detected)
 
-Files written:
-    runs/protocol/dim<D>/<policy>/seed<N>/   model.pt, metrics.csv, train_losses.csv, final_evaluation.csv
-    results/protocol/dim<D>_protocol_report.md     tables for the three stages (mean +- std over seeds)
-    results/protocol/dim<D>_protocol_summary.csv   the same numbers as CSV
-    results/protocol/dim<D>_protocol_comparison.png  bars per category, both policies, filter off / on
-    results/protocol/dim<D>_*.png                  learning curves, training / evaluation loss plots, ...
+Files written (the results folder mirrors the runs folder, see src/paths.py):
+    runs/protocol/dim<D>/<policy>/seed<N>/       model.pt, metrics.csv, train_losses.csv, final_evaluation.csv
+    results/protocol/dim<D>/dim<D>_protocol_report.md      tables for the three stages (mean +- std over seeds)
+    results/protocol/dim<D>/dim<D>_protocol_summary.csv    the same numbers as CSV
+    results/protocol/dim<D>/dim<D>_protocol_comparison.png bars per category, both policies, filter off / on
+    results/protocol/dim<D>/dim<D>_*.png                   learning curves, training / evaluation loss plots, ...
+    (per-run evaluation and trajectory figures: analyze_runs.sh)
 """
 import argparse
 import csv
@@ -31,9 +32,11 @@ import warnings
 import numpy as np
 
 from evaluate import evaluate_all_categories, save_result_rows_csv
-from plot_results import (METHOD_LABELS, make_all_plots, read_final_evaluation_csv, save_figure)
 from src.config import ALL_CATEGORIES, TRAIN_CATEGORIES
 from src.env import CBFNavEnv
+from src.paths import results_directory_for
+from src.plotting import (make_all_plots, mean_of, metric_values, plot_protocol_comparison,
+                          read_final_evaluation_csv, std_of)
 from train import build_argument_parser, train
 
 POLICY_NAMES = ("sparse_only", "curriculum")
@@ -64,7 +67,9 @@ def build_parser():
                              "report = aggregate finished runs")
     parser.add_argument("--policy", choices=POLICY_NAMES, default=None, help="for --mode train")
     parser.add_argument("--seed", type=int, default=0, help="for --mode train")
-    parser.add_argument("--seeds", type=int, default=3, help="number of seeds for --mode all / report")
+    parser.add_argument("--seeds", type=int, default=None,
+                        help="number of seeds: --mode all trains seeds 0..N-1 (default 3); --mode report "
+                             "uses seeds 0..N-1 (default: every seed folder found)")
     parser.add_argument("--space_dim", type=int, default=2, choices=[2, 3])
     parser.add_argument("--safety", default="cbf", choices=["none", "cbf"])
     parser.add_argument("--stage3_curriculum", default="fixed", choices=["fixed", "adaptive", "uniform"],
@@ -74,8 +79,39 @@ def build_parser():
     parser.add_argument("--eval_episodes", type=int, default=10, help="episodes/category during training")
     parser.add_argument("--final_episodes", type=int, default=50, help="episodes/category in the final evaluation")
     parser.add_argument("--runs_dir", default="runs/protocol")
-    parser.add_argument("--results_dir", default="results/protocol")
+    parser.add_argument("--results_dir", default=None,
+                        help="default: mirror of <runs_dir>/dim<D> under results/, e.g. results/protocol/dim2")
     return parser
+
+
+def resolve_results_dir(arguments):
+    """Folder for the report and figures.
+
+    Args:
+        arguments: parsed arguments of this script (uses results_dir, runs_dir, space_dim).
+
+    Returns:
+        str. --results_dir if given, else the mirror of runs_dir/dim<space_dim> under results/
+        (runs/protocol/dim2 -> results/protocol/dim2).
+    """
+    return arguments.results_dir or results_directory_for(
+        os.path.join(arguments.runs_dir, f"dim{arguments.space_dim}"))
+
+
+def finished_seeds(arguments, policy_name):
+    """Seeds of one policy that have a final_evaluation.csv.
+
+    Args:
+        arguments: parsed arguments of this script (--seeds, if given, is an upper bound).
+        policy_name: str. One of POLICY_NAMES.
+
+    Returns:
+        list[int]. Sorted seed numbers, e.g. [0, 1, 2].
+    """
+    seed_limit = arguments.seeds if arguments.seeds else 1000
+    return [seed for seed in range(seed_limit)
+            if os.path.exists(os.path.join(policy_directory(arguments, policy_name, seed),
+                                           "final_evaluation.csv"))]
 
 
 def policy_directory(arguments, policy_name, seed):
@@ -146,7 +182,7 @@ def load_protocol_results(arguments):
     """Read every finished final_evaluation.csv.
 
     Args:
-        arguments: parsed arguments of this script (uses runs_dir, space_dim, seeds).
+        arguments: parsed arguments of this script (uses runs_dir, space_dim and optionally seeds).
 
     Returns:
         dict policy_name -> list (one entry per finished seed) of row lists as returned by
@@ -154,50 +190,18 @@ def load_protocol_results(arguments):
     """
     results = {}
     for policy_name in POLICY_NAMES:
-        per_seed_rows = []
-        for seed in range(arguments.seeds):
-            csv_path = os.path.join(policy_directory(arguments, policy_name, seed), "final_evaluation.csv")
-            if os.path.exists(csv_path):
-                per_seed_rows.append(read_final_evaluation_csv(csv_path))
+        per_seed_rows = [read_final_evaluation_csv(
+            os.path.join(policy_directory(arguments, policy_name, seed), "final_evaluation.csv"))
+            for seed in finished_seeds(arguments, policy_name)]
         if per_seed_rows:
             results[policy_name] = per_seed_rows
     return results
 
 
-def metric_values(per_seed_rows, category_name, filter_state, metric_name):
-    """Collect one metric of one category across seeds.
-
-    Args:
-        per_seed_rows: list (one per seed) of row lists from read_final_evaluation_csv.
-        category_name: str. Category to look up.
-        filter_state: str. "off" (raw policy) or "on" (CBF filter executed).
-        metric_name: str. Column of final_evaluation.csv.
-
-    Returns:
-        np.ndarray, shape (num_seeds,). The values (NaN where the metric is undefined).
-    """
-    return np.array([row[metric_name] for rows in per_seed_rows for row in rows
-                     if row["category"] == category_name and row["filter"] == filter_state], dtype=float)
 
 
-def mean_of(values):
-    """Args:
-        values: np.ndarray. Per-seed values, possibly containing NaN.
-
-    Returns:
-        float. NaN-ignoring mean, NaN if there is no valid value.
-    """
-    return float("nan") if values.size == 0 or np.all(np.isnan(values)) else float(np.nanmean(values))
 
 
-def std_of(values):
-    """Args:
-        values: np.ndarray. Per-seed values, possibly containing NaN.
-
-    Returns:
-        float. NaN-ignoring standard deviation, NaN if there is no valid value.
-    """
-    return float("nan") if values.size == 0 or np.all(np.isnan(values)) else float(np.nanstd(values))
 
 
 def format_mean_std(values, digits=2):
@@ -248,6 +252,33 @@ def markdown_table(header, body_rows):
 
 
 # ====================================================================== report
+def apply_checkpoint_settings(arguments):
+    """Overwrite report settings with the values the finished runs were actually trained with.
+
+    The report states the number of training steps, the safety mode and the stage-3 curriculum.
+    Instead of trusting command-line defaults they are read from the metadata stored in model.pt.
+
+    Args:
+        arguments: parsed arguments of this script; total_steps, safety and stage3_curriculum
+            are updated in place when a checkpoint with metadata is found.
+
+    Returns:
+        None.
+    """
+    import torch
+    for policy_name in ("curriculum", "sparse_only"):
+        seeds = finished_seeds(arguments, policy_name)
+        checkpoint_path = (os.path.join(policy_directory(arguments, policy_name, seeds[0]), "model.pt")
+                           if seeds else None)
+        if checkpoint_path and os.path.exists(checkpoint_path):
+            metadata = torch.load(checkpoint_path, weights_only=False).get("metadata", {})
+            arguments.total_steps = metadata.get("total_steps", arguments.total_steps)
+            arguments.safety = metadata.get("safety", arguments.safety)
+            if policy_name == "curriculum":
+                arguments.stage3_curriculum = metadata.get("curriculum", arguments.stage3_curriculum)
+            return
+
+
 def build_report(arguments, results):
     """Write the three-stage report as Markdown text.
 
@@ -268,7 +299,7 @@ def build_report(arguments, results):
     lines = [f"# Protocol results ({arguments.space_dim}D, safety={arguments.safety})", "",
              f"- Training steps per policy: {arguments.total_steps:,}",
              f"- Final evaluation: {arguments.final_episodes} episodes per category on fixed seeded layouts",
-             f"- Seeds finished: " + ", ".join(f"{name}={len(runs)}" for name, runs in results.items()),
+             "- Seeds finished: " + ", ".join(f"{name}={len(runs)}" for name, runs in results.items()),
              "- Values are mean ± std over seeds. 'off' = raw policy action executed; "
              "'on' = CBF filter executed too.", ""]
 
@@ -369,54 +400,6 @@ def write_summary_csv(arguments, results, output_path):
     return output_path
 
 
-def plot_protocol_comparison(arguments, results):
-    """Bars per category comparing the two policies (rows: filter off / on).
-
-    Panels: safe success, collision rate, CBF violation rate. Error bars are the std over seeds.
-    Gray background marks categories that neither policy was trained on.
-
-    Args:
-        arguments: parsed arguments of this script (uses results_dir, space_dim).
-        results: output of load_protocol_results.
-
-    Returns:
-        str. Path of the saved figure.
-    """
-    import matplotlib.pyplot as plt
-    category_names = [category.name for category in ALL_CATEGORIES]
-    positions = np.arange(len(category_names))
-    policy_names = list(results)
-    bar_width = 0.8 / len(policy_names)
-    colors = {"sparse_only": "tab:orange", "curriculum": "tab:blue"}
-    metric_panels = [("safe_success", "Safe success rate (higher is better)"),
-                     ("collision_rate", "Collision rate (lower is better)"),
-                     ("violation_rate", "CBF violation rate (lower is better)")]
-    figure, axes = plt.subplots(2, 3, figsize=(18, 8), squeeze=False)
-    for row_index, filter_state in enumerate(("off", "on")):
-        for column_index, (metric_name, metric_title) in enumerate(metric_panels):
-            axis = axes[row_index, column_index]
-            for policy_index, policy_name in enumerate(policy_names):
-                means = [mean_of(metric_values(results[policy_name], name, filter_state, metric_name))
-                         for name in category_names]
-                stds = [std_of(metric_values(results[policy_name], name, filter_state, metric_name))
-                        for name in category_names]
-                offset = (policy_index - (len(policy_names) - 1) / 2) * bar_width
-                axis.bar(positions + offset, means, bar_width, yerr=stds, capsize=2,
-                         color=colors[policy_name], edgecolor="black",
-                         label=METHOD_LABELS.get(policy_name, policy_name))
-            for category_position, category_name in enumerate(category_names):
-                if category_name.startswith("heldout"):
-                    axis.axvspan(category_position - 0.5, category_position + 0.5, color="gray", alpha=0.12)
-            axis.set_xticks(positions)
-            axis.set_xticklabels(category_names, rotation=30, ha="right", fontsize=8)
-            axis.set_title(f"{metric_title}\nCBF filter {filter_state.upper()}", fontsize=10)
-            axis.set_ylim(0, 1.05)
-            axis.grid(axis="y", alpha=0.3)
-    axes[0, 0].legend(fontsize=8, loc="upper right")
-    figure.suptitle(f"Sparse-only vs. curriculum training ({arguments.space_dim}D, mean +- std over seeds; "
-                    f"gray = never trained on)", y=1.0)
-    figure.tight_layout()
-    return save_figure(figure, arguments.results_dir, f"dim{arguments.space_dim}_protocol_comparison.png")
 
 
 def write_report_files(arguments):
@@ -434,17 +417,19 @@ def write_report_files(arguments):
     results = load_protocol_results(arguments)
     if not results:
         raise SystemExit(f"No finished runs in {arguments.runs_dir}/dim{arguments.space_dim}/*/seed*/final_evaluation.csv")
+    apply_checkpoint_settings(arguments)
     report_lines = build_report(arguments, results)
-    os.makedirs(arguments.results_dir, exist_ok=True)
-    report_path = os.path.join(arguments.results_dir, f"dim{arguments.space_dim}_protocol_report.md")
+    results_dir = resolve_results_dir(arguments)
+    os.makedirs(results_dir, exist_ok=True)
+    report_path = os.path.join(results_dir, f"dim{arguments.space_dim}_protocol_report.md")
     with open(report_path, "w") as report_file:
         report_file.write("\n".join(report_lines) + "\n")
     print("\n".join(report_lines))
     print("saved", report_path)
     print("saved", write_summary_csv(arguments, results, os.path.join(
-        arguments.results_dir, f"dim{arguments.space_dim}_protocol_summary.csv")))
-    print("saved", plot_protocol_comparison(arguments, results))
-    make_all_plots(arguments.runs_dir, arguments.space_dim, arguments.results_dir)
+        results_dir, f"dim{arguments.space_dim}_protocol_summary.csv")))
+    print("saved", plot_protocol_comparison(results, arguments.space_dim, results_dir))
+    make_all_plots(arguments.runs_dir, arguments.space_dim, results_dir)
 
 
 def main():
@@ -464,7 +449,7 @@ def main():
         return
     if arguments.mode == "all":
         for policy_name in POLICY_NAMES:
-            for seed in range(arguments.seeds):
+            for seed in range(arguments.seeds or 3):
                 print(f"\n===== {policy_name}, seed {seed} =====")
                 train_and_evaluate_policy(arguments, policy_name, seed)
     write_report_files(arguments)

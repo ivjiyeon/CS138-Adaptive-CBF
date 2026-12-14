@@ -25,8 +25,9 @@ source .venv/bin/activate
 #   mkdir -p logs runs
 #   sbatch run_protocol.sbatch                                  # 2D
 #   sbatch --export=ALL,SPACE_DIM=3 run_protocol.sbatch         # 3D
-# When all 6 tasks have finished, aggregate the results (tables + figures in results/protocol/):
-#   python run_protocol.py --mode report --seeds 3
+# Outputs go to runs/protocol/dim<D>/<policy>/seed<N>/. When all 6 tasks have finished, create the
+# protocol report, comparison figures, per-run evaluation and trajectory figures (results/protocol/...):
+#   bash analyze_runs.sh runs/protocol/dim2
 
 SPACE_DIM="${SPACE_DIM:-2}"
 TOTAL_STEPS="${TOTAL_STEPS:-1000000}"   # identical for both policies

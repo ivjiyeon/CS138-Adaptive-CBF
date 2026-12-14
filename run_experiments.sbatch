@@ -1,11 +1,15 @@
 #!/bin/bash
 # SLURM job array: 5 methods x 3 seeds = 15 independent training runs.
 #
-# Submit (from the cbfrl/ directory):
+# Submit (from the project root):
 #   mkdir -p logs runs
 #   sbatch run_experiments.sbatch                          # 2D
 #   sbatch --export=ALL,SPACE_DIM=3 run_experiments.sbatch # 3D
 #   sbatch --array=0-4 run_experiments.sbatch              # seed 0 only
+#
+# Outputs go to runs/experiments/dim<D>/<method>/seed<N>/. When the jobs have finished, create all
+# evaluation figures, trajectory visualizations and comparison plots (in results/experiments/...) with:
+#   bash analyze_runs.sh runs/experiments/dim2
 #
 # The environment is numpy and the networks are tiny, so CPUs are enough (no GPU needed).
 # TODO: edit the partition / account lines and the environment setup block for your cluster.
@@ -54,7 +58,7 @@ case "${METHOD_INDEX}" in
   4) RUN_NAME="cbf_adaptive_pref";  METHOD_FLAGS="--safety cbf --curriculum adaptive --adaptive_safety" ;;
 esac
 
-OUTPUT_DIR="runs/dim${SPACE_DIM}/${RUN_NAME}/seed${SEED}"
+OUTPUT_DIR="runs/experiments/dim${SPACE_DIM}/${RUN_NAME}/seed${SEED}"
 mkdir -p "${OUTPUT_DIR}"
 
 echo "Job ${SLURM_JOB_ID} task ${SLURM_ARRAY_TASK_ID}: ${RUN_NAME}, seed ${SEED}, ${SPACE_DIM}D"
@@ -70,11 +74,11 @@ python train.py ${METHOD_FLAGS} \
     --out "${OUTPUT_DIR}"
 
 # Final per-category table (filter on/off, seen and held-out) saved next to the model.
-# final_evaluation.csv is read by plot_results.py; a report figure + LaTeX table per run are
-# written to results/per_run/ (eval_<run_name>.png / .tex).
+# final_evaluation.csv is read by the comparison plots. Figures, LaTeX tables and trajectory
+# visualizations are created afterwards by analyze_runs.sh (in results/experiments/...).
 python evaluate.py --checkpoint "${OUTPUT_DIR}/model.pt" --episodes 50 \
     --output_csv "${OUTPUT_DIR}/final_evaluation.csv" \
-    --results_dir "results/per_run" \
+    --skip_figures \
     > "${OUTPUT_DIR}/final_evaluation.txt"
 
 echo "Done."

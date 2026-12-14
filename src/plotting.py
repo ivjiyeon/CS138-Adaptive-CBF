@@ -1,13 +1,14 @@
-"""Create result figures and a summary table from the runs of train.py / run_experiments.sbatch.
+"""Plots over trained runs: multi-run comparison figures, per-run evaluation report, protocol figure.
 
-Expected layout (produced by run_experiments.sbatch):
-    runs/dim<SPACE_DIM>/<method>/seed<N>/metrics.csv            (written by train.py)
-    runs/dim<SPACE_DIM>/<method>/seed<N>/train_losses.csv       (written by train.py, per PPO update)
-    runs/dim<SPACE_DIM>/<method>/seed<N>/final_evaluation.csv   (written by evaluate.py)
+Used by evaluate.py (per-run report), run_protocol.py (protocol figure) and as a command line tool:
 
-Everything is saved in the results folder (default: results/):
+    python -m src.plotting --runs_dir runs/experiments --space_dim 2
+    # reads   runs/experiments/dim2/<method>/seed*/{metrics.csv,train_losses.csv,final_evaluation.csv}
+    # writes  results/experiments/dim2/   (mirrors the runs folder, see src/paths.py)
+
+Files written for a dim<D> folder:
     dim<D>_learning_curves.png     safe success / collision / violation rate vs. training steps
-    dim<D>_heldout_generalization.png   final performance on each held-out category
+    dim<D>_heldout_generalization.png   final performance on each never-trained-on category
     dim<D>_curriculum_behavior.png sampling probabilities and per-category violation rate over time
     dim<D>_filter_gap.png          policy with CBF filter on vs. off (did it internalize safety?)
     dim<D>_safety_vs_efficiency.png   safe success vs. path efficiency / goal rate
@@ -15,8 +16,8 @@ Everything is saved in the results folder (default: results/):
     dim<D>_evaluation_losses.png   evaluation-time critic loss, episode return and CBF penalty
     dim<D>_summary.csv             final mean +- std of the main metrics per method
 
-Usage:
-    python plot_results.py --runs_dir runs --space_dim 2 --results_dir results
+Per-run evaluation report (plot_evaluation / write_latex_table) and the protocol comparison
+(plot_protocol_comparison) are written by evaluate.py and run_protocol.py.
 """
 import argparse
 import csv
@@ -30,7 +31,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.ticker import FuncFormatter
 
-from src.config import HELD_OUT_CATEGORIES
+from src.config import ALL_CATEGORIES, HELD_OUT_CATEGORIES
+from src.paths import results_directory_for
 
 METHOD_ORDER = ["rl", "cbf", "cbf_fixed", "cbf_adaptive", "cbf_adaptive_pref",
                 "sparse_only", "curriculum"]
@@ -661,6 +663,205 @@ def write_summary_csv(runs_by_method, space_dim, results_dir):
     return output_path
 
 
+# ====================================================================== per-run evaluation report
+TABLE_METRICS = ("safe_success", "goal_rate", "collision_rate", "violation_rate",
+                 "violation_magnitude", "intervention_magnitude", "path_efficiency")
+
+
+def plot_evaluation(result_rows, run_name, output_path):
+    """Report figure: per-category bar charts with the CBF filter off (raw policy) vs. on.
+
+    Four panels (safe success, collision rate, CBF violation rate, path efficiency). Held-out
+    categories (never trained on) are shaded gray. A small gap between the "off" and "on" bars means the policy
+    has internalized safe behavior.
+
+    Args:
+        result_rows: list of dicts as built in main(): keys category, split ("seen"/"heldout"),
+            filter ("on"/"off") and the metrics returned by run_episodes.
+        run_name: str. Used in the figure title.
+        output_path: str. PNG path to write (folders are created).
+
+    Returns:
+        str. The output path.
+    """
+    import matplotlib.pyplot as plt
+
+    category_names = list(dict.fromkeys(row["category"] for row in result_rows))
+    heldout_names = {row["category"] for row in result_rows if row["split"] == "heldout"}
+    positions = np.arange(len(category_names))
+    bar_width = 0.38
+    metric_panels = [("safe_success", "Safe success rate (higher is better)"),
+                     ("collision_rate", "Collision rate (lower is better)"),
+                     ("violation_rate", "CBF violation rate (lower is better)"),
+                     ("path_efficiency", "Path efficiency of successful episodes (higher is better)")]
+    figure, axes = plt.subplots(2, 2, figsize=(14, 8))
+
+    for axis, (metric_name, metric_title) in zip(axes.ravel(), metric_panels):
+        for bar_offset, filter_state, hatch, color, label in (
+                (-bar_width / 2, "off", "//", "tab:orange", "CBF filter OFF (raw policy)"),
+                (bar_width / 2, "on", "", "tab:blue", "CBF filter ON")):
+            values = [next(row[metric_name] for row in result_rows
+                           if row["category"] == category_name and row["filter"] == filter_state)
+                      for category_name in category_names]
+            axis.bar(positions + bar_offset, values, bar_width, color=color, hatch=hatch,
+                     edgecolor="black", label=label)
+        for category_position, category_name in enumerate(category_names):
+            if category_name in heldout_names:  # gray = not trained on
+                axis.axvspan(category_position - 0.5, category_position + 0.5, color="gray", alpha=0.15)
+        axis.set_xticks(positions)
+        axis.set_xticklabels(category_names, rotation=30, ha="right", fontsize=8)
+        axis.set_title(metric_title, fontsize=10)
+        axis.set_ylim(0, 1.05)
+        axis.grid(axis="y", alpha=0.3)
+    axes[0, 0].legend(fontsize=8, loc="upper right")
+    figure.suptitle(f"Evaluation of {run_name}", y=1.0)
+    figure.tight_layout()
+
+    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+    figure.savefig(output_path, dpi=200, bbox_inches="tight")
+    plt.close(figure)
+    return output_path
+
+
+def write_latex_table(result_rows, run_name, num_episodes, output_path):
+    """Write the evaluation table as a LaTeX table (booktabs style) for the report.
+
+    Args:
+        result_rows: list of dicts as built in main().
+        run_name: str. Used in the caption.
+        num_episodes: int. Episodes per category (stated in the caption).
+        output_path: str. .tex path to write (folders are created).
+
+    Returns:
+        str. The output path. The file contains one table environment; add
+        \\usepackage{booktabs} to the report preamble.
+    """
+    def escape(text):
+        """Args:
+            text: str. Plain text.
+
+        Returns:
+            str. Text with underscores escaped for LaTeX.
+        """
+        return text.replace("_", "\\_")
+
+    column_titles = ["Category", "Filter", "Safe succ.", "Goal", "Collision",
+                     "Viol. rate", "Viol. mag.", "Interv.", "Path eff."]
+    lines = ["\\begin{table}[t]", "\\centering", "\\small",
+             f"\\caption{{Evaluation of {escape(run_name)} ({num_episodes} episodes per category). "
+             f"Filter on/off: whether the CBF safety filter is executed at test time. "
+             f"* marks held-out categories.}}",
+             "\\begin{tabular}{ll" + "r" * (len(column_titles) - 2) + "}",
+             "\\toprule", " & ".join(column_titles) + " \\\\", "\\midrule"]
+    previous_split = result_rows[0]["split"]
+    for row in result_rows:
+        if row["split"] != previous_split:
+            lines.append("\\midrule")
+            previous_split = row["split"]
+        category_label = escape(row["category"]) + ("*" if row["split"] == "heldout" else "")
+        metric_cells = []
+        for metric_name in TABLE_METRICS:
+            value = row[metric_name]
+            digits = 3 if metric_name in ("violation_magnitude", "intervention_magnitude") else 2
+            metric_cells.append("--" if np.isnan(value) else f"{value:.{digits}f}")
+        lines.append(" & ".join([category_label, row["filter"]] + metric_cells) + " \\\\")
+    lines += ["\\bottomrule", "\\end{tabular}", "\\end{table}"]
+
+    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+    with open(output_path, "w") as output_file:
+        output_file.write("\n".join(lines) + "\n")
+    return output_path
+
+
+# ====================================================================== protocol comparison
+def metric_values(per_seed_rows, category_name, filter_state, metric_name):
+    """Collect one metric of one category across seeds.
+
+    Args:
+        per_seed_rows: list (one per seed) of row lists from read_final_evaluation_csv.
+        category_name: str. Category to look up.
+        filter_state: str. "off" (raw policy) or "on" (CBF filter executed).
+        metric_name: str. Column of final_evaluation.csv.
+
+    Returns:
+        np.ndarray, shape (num_seeds,). The values (NaN where the metric is undefined).
+    """
+    return np.array([row[metric_name] for rows in per_seed_rows for row in rows
+                     if row["category"] == category_name and row["filter"] == filter_state], dtype=float)
+
+
+def mean_of(values):
+    """Args:
+        values: np.ndarray. Per-seed values, possibly containing NaN.
+
+    Returns:
+        float. NaN-ignoring mean, NaN if there is no valid value.
+    """
+    return float("nan") if values.size == 0 or np.all(np.isnan(values)) else float(np.nanmean(values))
+
+
+def std_of(values):
+    """Args:
+        values: np.ndarray. Per-seed values, possibly containing NaN.
+
+    Returns:
+        float. NaN-ignoring standard deviation, NaN if there is no valid value.
+    """
+    return float("nan") if values.size == 0 or np.all(np.isnan(values)) else float(np.nanstd(values))
+
+
+def plot_protocol_comparison(results, space_dim, results_dir):
+    """Bars per category comparing the two policies (rows: filter off / on).
+
+    Panels: safe success, collision rate, CBF violation rate. Error bars are the std over seeds.
+    Gray background marks categories that neither policy was trained on.
+
+    Args:
+        results: dict policy_name -> list (one per seed) of final-evaluation row lists
+            (run_protocol.load_protocol_results).
+        space_dim: int. Used in the title and file name.
+        results_dir: str. Output folder.
+
+    Returns:
+        str. Path of the saved figure.
+    """
+    import matplotlib.pyplot as plt
+    category_names = [category.name for category in ALL_CATEGORIES]
+    positions = np.arange(len(category_names))
+    policy_names = list(results)
+    bar_width = 0.8 / len(policy_names)
+    colors = {"sparse_only": "tab:orange", "curriculum": "tab:blue"}
+    metric_panels = [("safe_success", "Safe success rate (higher is better)"),
+                     ("collision_rate", "Collision rate (lower is better)"),
+                     ("violation_rate", "CBF violation rate (lower is better)")]
+    figure, axes = plt.subplots(2, 3, figsize=(18, 8), squeeze=False)
+    for row_index, filter_state in enumerate(("off", "on")):
+        for column_index, (metric_name, metric_title) in enumerate(metric_panels):
+            axis = axes[row_index, column_index]
+            for policy_index, policy_name in enumerate(policy_names):
+                means = [mean_of(metric_values(results[policy_name], name, filter_state, metric_name))
+                         for name in category_names]
+                stds = [std_of(metric_values(results[policy_name], name, filter_state, metric_name))
+                        for name in category_names]
+                offset = (policy_index - (len(policy_names) - 1) / 2) * bar_width
+                axis.bar(positions + offset, means, bar_width, yerr=stds, capsize=2,
+                         color=colors[policy_name], edgecolor="black",
+                         label=METHOD_LABELS.get(policy_name, policy_name))
+            for category_position, category_name in enumerate(category_names):
+                if category_name.startswith("heldout"):
+                    axis.axvspan(category_position - 0.5, category_position + 0.5, color="gray", alpha=0.12)
+            axis.set_xticks(positions)
+            axis.set_xticklabels(category_names, rotation=30, ha="right", fontsize=8)
+            axis.set_title(f"{metric_title}\nCBF filter {filter_state.upper()}", fontsize=10)
+            axis.set_ylim(0, 1.05)
+            axis.grid(axis="y", alpha=0.3)
+    axes[0, 0].legend(fontsize=8, loc="upper right")
+    figure.suptitle(f"Sparse-only vs. curriculum training ({space_dim}D, mean +- std over seeds; "
+                    f"gray = never trained on by either policy)", y=1.0)
+    figure.tight_layout()
+    return save_figure(figure, results_dir, f"dim{space_dim}_protocol_comparison.png")
+
+
 def make_all_plots(runs_dir, space_dim, results_dir):
     """Load every run of one dimension and write all figures and the summary table.
 
@@ -704,11 +905,15 @@ def main():
         None. Prints the path of each saved file.
     """
     parser = argparse.ArgumentParser()
-    parser.add_argument("--runs_dir", default="runs", help="folder containing dim2/, dim3/")
+    parser.add_argument("--runs_dir", default="runs/experiments",
+                        help="folder containing dim2/, dim3/ (each with <method>/seed*/)")
     parser.add_argument("--space_dim", type=int, default=2, choices=[2, 3])
-    parser.add_argument("--results_dir", default="results", help="where figures are saved")
+    parser.add_argument("--results_dir", default=None,
+                        help="where figures are saved (default: mirror of <runs_dir>/dim<D> under results/)")
     arguments = parser.parse_args()
-    if not make_all_plots(arguments.runs_dir, arguments.space_dim, arguments.results_dir):
+    results_dir = arguments.results_dir or results_directory_for(
+        os.path.join(arguments.runs_dir, f"dim{arguments.space_dim}"))
+    if not make_all_plots(arguments.runs_dir, arguments.space_dim, results_dir):
         raise SystemExit(1)
 
 

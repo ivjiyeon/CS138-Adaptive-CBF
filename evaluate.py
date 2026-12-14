@@ -1,12 +1,14 @@
 """Evaluation: per-category safety and task metrics for a policy (used by train.py and as a CLI).
 
-    python evaluate.py --checkpoint runs/dim2/cbf_adaptive/seed0/model.pt --episodes 50 \\
-                       --output_csv runs/dim2/cbf_adaptive/seed0/final_evaluation.csv \\
-                       --results_dir results
+    python evaluate.py --checkpoint runs/experiments/dim2/cbf_adaptive/seed0/model.pt --episodes 50 \\
+                       --output_csv runs/experiments/dim2/cbf_adaptive/seed0/final_evaluation.csv
 
-Besides the console table / CSV it saves two report-ready files in --results_dir:
-    eval_<run_name>.png   bar charts per category, CBF filter off vs. on, held-out shaded
+Besides the console table / CSV it saves two report-ready files. By default they go to the folder
+that MIRRORS the run folder (see src/paths.py), here results/experiments/dim2/cbf_adaptive/seed0/:
+    eval_<run_name>.png   bar charts per category, CBF filter off vs. on, never-trained-on shaded
     eval_<run_name>.tex   LaTeX table (needs \\usepackage{booktabs})
+With --reuse_csv an existing --output_csv is read instead of running the episodes again, which
+regenerates the figure and table in a few seconds.
 """
 import argparse
 import csv
@@ -18,6 +20,8 @@ import torch
 from src.agent import PPOAgent
 from src.config import ALL_CATEGORIES, TRAIN_CATEGORIES, EnvConfig
 from src.env import CBFNavEnv
+from src.paths import derive_run_name, results_directory_for
+from src.plotting import plot_evaluation, read_final_evaluation_csv, write_latex_table
 
 
 def run_episodes(agent, env, category_index, num_episodes, apply_filter, base_seed=10_000):
@@ -104,129 +108,12 @@ def run_episodes(agent, env, category_index, num_episodes, apply_filter, base_se
     }
 
 
-TABLE_METRICS = ("safe_success", "goal_rate", "collision_rate", "violation_rate",
-                 "violation_magnitude", "intervention_magnitude", "path_efficiency")
 
 
-def derive_run_name(checkpoint_path):
-    """Build a short run name from a checkpoint path so output files do not overwrite each other.
-
-    Example: runs/dim2/cbf_adaptive/seed0/model.pt -> "dim2_cbf_adaptive_seed0".
-
-    Args:
-        checkpoint_path: str. Path of the saved model.pt.
-
-    Returns:
-        str. The last three folder names of the checkpoint's directory joined by underscores.
-    """
-    run_directory = os.path.dirname(os.path.abspath(checkpoint_path))
-    directory_parts = [part for part in run_directory.split(os.sep) if part][-3:]
-    return "_".join(directory_parts)
 
 
-def plot_evaluation(result_rows, run_name, output_path):
-    """Report figure: per-category bar charts with the CBF filter off (raw policy) vs. on.
-
-    Four panels (safe success, collision rate, CBF violation rate, path efficiency). Held-out
-    categories (never trained on) are shaded gray. A small gap between the "off" and "on" bars means the policy
-    has internalized safe behavior.
-
-    Args:
-        result_rows: list of dicts as built in main(): keys category, split ("seen"/"heldout"),
-            filter ("on"/"off") and the metrics returned by run_episodes.
-        run_name: str. Used in the figure title.
-        output_path: str. PNG path to write (folders are created).
-
-    Returns:
-        str. The output path.
-    """
-    import matplotlib.pyplot as plt
-
-    category_names = list(dict.fromkeys(row["category"] for row in result_rows))
-    heldout_names = {row["category"] for row in result_rows if row["split"] == "heldout"}
-    positions = np.arange(len(category_names))
-    bar_width = 0.38
-    metric_panels = [("safe_success", "Safe success rate (higher is better)"),
-                     ("collision_rate", "Collision rate (lower is better)"),
-                     ("violation_rate", "CBF violation rate (lower is better)"),
-                     ("path_efficiency", "Path efficiency of successful episodes (higher is better)")]
-    figure, axes = plt.subplots(2, 2, figsize=(14, 8))
-
-    for axis, (metric_name, metric_title) in zip(axes.ravel(), metric_panels):
-        for bar_offset, filter_state, hatch, color, label in (
-                (-bar_width / 2, "off", "//", "tab:orange", "CBF filter OFF (raw policy)"),
-                (bar_width / 2, "on", "", "tab:blue", "CBF filter ON")):
-            values = [next(row[metric_name] for row in result_rows
-                           if row["category"] == category_name and row["filter"] == filter_state)
-                      for category_name in category_names]
-            axis.bar(positions + bar_offset, values, bar_width, color=color, hatch=hatch,
-                     edgecolor="black", label=label)
-        for category_position, category_name in enumerate(category_names):
-            if category_name in heldout_names:  # gray = not trained on
-                axis.axvspan(category_position - 0.5, category_position + 0.5, color="gray", alpha=0.15)
-        axis.set_xticks(positions)
-        axis.set_xticklabels(category_names, rotation=30, ha="right", fontsize=8)
-        axis.set_title(metric_title, fontsize=10)
-        axis.set_ylim(0, 1.05)
-        axis.grid(axis="y", alpha=0.3)
-    axes[0, 0].legend(fontsize=8, loc="upper right")
-    figure.suptitle(f"Evaluation of {run_name}", y=1.0)
-    figure.tight_layout()
-
-    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-    figure.savefig(output_path, dpi=200, bbox_inches="tight")
-    plt.close(figure)
-    return output_path
 
 
-def write_latex_table(result_rows, run_name, num_episodes, output_path):
-    """Write the evaluation table as a LaTeX table (booktabs style) for the report.
-
-    Args:
-        result_rows: list of dicts as built in main().
-        run_name: str. Used in the caption.
-        num_episodes: int. Episodes per category (stated in the caption).
-        output_path: str. .tex path to write (folders are created).
-
-    Returns:
-        str. The output path. The file contains one table environment; add
-        \\usepackage{booktabs} to the report preamble.
-    """
-    def escape(text):
-        """Args:
-            text: str. Plain text.
-
-        Returns:
-            str. Text with underscores escaped for LaTeX.
-        """
-        return text.replace("_", "\\_")
-
-    column_titles = ["Category", "Filter", "Safe succ.", "Goal", "Collision",
-                     "Viol. rate", "Viol. mag.", "Interv.", "Path eff."]
-    lines = ["\\begin{table}[t]", "\\centering", "\\small",
-             f"\\caption{{Evaluation of {escape(run_name)} ({num_episodes} episodes per category). "
-             f"Filter on/off: whether the CBF safety filter is executed at test time. "
-             f"* marks held-out categories.}}",
-             "\\begin{tabular}{ll" + "r" * (len(column_titles) - 2) + "}",
-             "\\toprule", " & ".join(column_titles) + " \\\\", "\\midrule"]
-    previous_split = result_rows[0]["split"]
-    for row in result_rows:
-        if row["split"] != previous_split:
-            lines.append("\\midrule")
-            previous_split = row["split"]
-        category_label = escape(row["category"]) + ("*" if row["split"] == "heldout" else "")
-        metric_cells = []
-        for metric_name in TABLE_METRICS:
-            value = row[metric_name]
-            digits = 3 if metric_name in ("violation_magnitude", "intervention_magnitude") else 2
-            metric_cells.append("--" if np.isnan(value) else f"{value:.{digits}f}")
-        lines.append(" & ".join([category_label, row["filter"]] + metric_cells) + " \\\\")
-    lines += ["\\bottomrule", "\\end{tabular}", "\\end{table}"]
-
-    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-    with open(output_path, "w") as output_file:
-        output_file.write("\n".join(lines) + "\n")
-    return output_path
 
 
 def trained_category_names(checkpoint):
@@ -307,8 +194,8 @@ def main():
     table to --results_dir.
 
     Args:
-        None (reads --checkpoint, --episodes, --output_csv, --results_dir, --skip_figures
-        from the command line).
+        None (reads --checkpoint, --episodes, --output_csv, --results_dir, --reuse_csv,
+        --skip_figures from the command line).
 
     Returns:
         None.
@@ -317,7 +204,11 @@ def main():
     parser.add_argument("--checkpoint", required=True, help="path to model.pt saved by train.py")
     parser.add_argument("--episodes", type=int, default=50)
     parser.add_argument("--output_csv", default=None, help="optional path to save the table as CSV")
-    parser.add_argument("--results_dir", default="results", help="folder for the figure and .tex table")
+    parser.add_argument("--results_dir", default=None,
+                        help="folder for the figure and .tex table (default: mirror of the checkpoint "
+                             "folder under results/)")
+    parser.add_argument("--reuse_csv", action="store_true",
+                        help="if --output_csv already exists, read it instead of running the episodes")
     parser.add_argument("--skip_figures", action="store_true", help="do not write the figure / .tex")
     arguments = parser.parse_args()
 
@@ -327,19 +218,24 @@ def main():
     agent, _env_config = PPOAgent.load(arguments.checkpoint, env.observation_space.shape[0],
                                        env.action_space.shape[0])
 
-    result_rows = evaluate_all_categories(agent, env, arguments.episodes,
-                                          trained_category_names(checkpoint), verbose=True)
-    if arguments.output_csv:
-        save_result_rows_csv(result_rows, arguments.output_csv)
+    if arguments.reuse_csv and arguments.output_csv and os.path.exists(arguments.output_csv):
+        print(f"reusing {arguments.output_csv} (no episodes are run)")
+        result_rows = read_final_evaluation_csv(arguments.output_csv)
+    else:
+        result_rows = evaluate_all_categories(agent, env, arguments.episodes,
+                                              trained_category_names(checkpoint), verbose=True)
+        if arguments.output_csv:
+            save_result_rows_csv(result_rows, arguments.output_csv)
 
     if not arguments.skip_figures:
         import matplotlib
         matplotlib.use("Agg")  # no display needed (e.g. on a cluster)
         run_name = derive_run_name(arguments.checkpoint)
+        results_dir = arguments.results_dir or results_directory_for(os.path.dirname(arguments.checkpoint))
         figure_path = plot_evaluation(result_rows, run_name,
-                                      os.path.join(arguments.results_dir, f"eval_{run_name}.png"))
+                                      os.path.join(results_dir, f"eval_{run_name}.png"))
         table_path = write_latex_table(result_rows, run_name, arguments.episodes,
-                                       os.path.join(arguments.results_dir, f"eval_{run_name}.tex"))
+                                       os.path.join(results_dir, f"eval_{run_name}.tex"))
         print("saved", figure_path)
         print("saved", table_path)
 

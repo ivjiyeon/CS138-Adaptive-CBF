@@ -2,18 +2,26 @@
 
 This project trains PPO agents to navigate a point robot through spherical obstacles in 2D or 3D. It compares plain reinforcement learning with control-barrier-function (CBF) filtering and an adaptive curriculum that focuses training on difficult environment categories.
 
-The environment, safety filter, curriculum, PPO agent, and experiment utilities are implemented as separate Python modules:
+The environment, safety filter, curriculum, PPO agent, plotting, and experiment utilities are implemented as separate Python modules. Library code lives in `src/`; the root folder holds the command-line entry points.
 
-- `src/env.py`: Gymnasium point-navigation environment (also a visualization tool: `python -m src.env`)
+`src/` (library code)
+
+- `src/env.py`: Gymnasium point-navigation environment
 - `src/cbf.py`: CBF constraints and minimum-deviation safety filter
 - `src/curriculum.py`: uniform, fixed-stage, and adaptive category sampling
 - `src/agent.py`: compact PPO implementation
 - `src/config.py`: environment, category, and reward settings
+- `src/paths.py`: `runs/` -> `results/` folder mirroring and run discovery
+- `src/plotting.py`: all result figures (learning curves, loss plots, generalization, filter gap, per-run evaluation report, protocol comparison)
+- `src/visualize_env.py`: draw the environment and category layouts (`python -m src.visualize_env`)
+- `src/visualize_policy.py`: trajectories and safety time series of a trained checkpoint (`python -m src.visualize_policy`)
+
+Root folder (entry points)
+
 - `train.py`: training, per-update loss logging, and periodic evaluation
-- `evaluate.py`: checkpoint evaluation (filter on/off), report figure, LaTeX table, evaluation losses
-- `visualize_policy.py`: trajectories and safety time series of a trained checkpoint
-- `plot_results.py`: figures over many runs (learning curves, generalization, filter gap, **loss plots**)
+- `evaluate.py`: checkpoint evaluation with the CBF filter on/off; also writes the per-run report figure and LaTeX table
 - `run_protocol.py`: the sparse-only -> dense -> curriculum experiment (see below)
+- `analyze_runs.sh`: runs all evaluation, visualization, and plotting for a `runs/` folder (see below)
 - `run_experiments.sbatch`, `run_protocol.sbatch`: SLURM job arrays
 
 ## Requirements
@@ -22,12 +30,32 @@ The environment, safety filter, curriculum, PPO agent, and experiment utilities 
 - NumPy
 - Gymnasium
 - PyTorch
+- Matplotlib (figures and visualization)
 
 Install the dependencies with:
 
 ```bash
 python -m pip install -r requirements.txt
 ```
+
+## Folder layout: `runs/` and `results/` mirror each other
+
+Training jobs write to `runs/`; evaluation, visualization, and plots are written to `results/` using the **same sub-folder structure**:
+
+```text
+runs/experiments/dim2/cbf_adaptive/seed0/   model.pt, metrics.csv, train_losses.csv, final_evaluation.csv
+results/experiments/dim2/cbf_adaptive/seed0/   eval_*.png/.tex, policy_*_trajectories.png, policy_*_safety_timeseries.png
+results/experiments/dim2/                       comparison figures of all methods (learning curves, loss plots, ...)
+
+runs/protocol/dim2/sparse_only/seed0/       (same files)
+results/protocol/dim2/sparse_only/seed0/
+results/protocol/dim2/                          protocol report, summary CSV, comparison figures
+```
+
+- `run_experiments.sbatch` writes to `runs/experiments/dim<D>/<method>/seed<N>/`.
+- `run_protocol.sbatch` / `run_protocol.py` write to `runs/protocol/dim<D>/<policy>/seed<N>/`.
+- Runs started by hand with `--out runs/<name>` are mirrored the same way (`results/<name>`).
+- If you ran `run_experiments.sbatch` before this layout existed, move the old folders: `mkdir -p runs/experiments && mv runs/dim2 runs/experiments/` (and `runs/dim3` if present).
 
 ## Quick start
 
@@ -107,7 +135,8 @@ The held-out categories are `heldout_dense` (12 obstacles, radius 0.5-1.2, noise
 Evaluate a saved checkpoint on every training and held-out category:
 
 ```bash
-python evaluate.py --checkpoint runs/cbf_adaptive/model.pt --episodes 50
+python evaluate.py --checkpoint runs/experiments/dim2/cbf_adaptive/seed0/model.pt --episodes 50 \
+    --output_csv runs/experiments/dim2/cbf_adaptive/seed0/final_evaluation.csv
 ```
 
 Each category is reported twice:
@@ -115,7 +144,7 @@ Each category is reported twice:
 - `filter off`: the raw PPO action is executed
 - `filter on`: the CBF-filtered action is executed
 
-Reported metrics include collision rate, goal rate, safe success, CBF violation rate and magnitude, filter intervention magnitude, and path efficiency.
+Reported metrics include collision rate, goal rate, safe success, CBF violation rate and magnitude, filter intervention magnitude, and path efficiency. Unless `--skip_figures` is given, `evaluate.py` also saves a bar-chart figure and a LaTeX table in the mirrored results folder (here `results/experiments/dim2/cbf_adaptive/seed0/`). With `--reuse_csv`, an existing `--output_csv` is read instead of running the episodes again, so the figure and table can be regenerated in seconds.
 
 ## Training outputs
 
@@ -130,20 +159,51 @@ Use `--train_categories sparse` (any names from the training categories) to rest
 
 The evaluation environment uses deterministic seeds and never changes the training environment instance.
 
-## Visualization and plots
+## Analyze finished runs (evaluation + visualization + plots)
+
+After the SLURM jobs have finished, `analyze_runs.sh` creates every evaluation figure, trajectory visualization, and comparison plot for a folder of runs. Run it from the project root:
 
 ```bash
-python -m src.env --category dense --seed 0            # raw vs. CBF-filtered go-to-goal robot, saved in results/
-python -m src.env --all_categories                     # layout of every category
-python visualize_policy.py --checkpoint runs/dim2/cbf_adaptive/seed0/model.pt \
-    --categories dense heldout_dense                   # trained policy: trajectories + safety time series
-python evaluate.py --checkpoint runs/dim2/cbf_adaptive/seed0/model.pt \
-    --output_csv runs/dim2/cbf_adaptive/seed0/final_evaluation.csv   # also writes results/eval_<run>.png/.tex
-python plot_results.py --runs_dir runs --space_dim 2   # all multi-run figures in results/
+bash analyze_runs.sh all                                  # every run below runs/
+bash analyze_runs.sh runs/protocol/dim2                   # the protocol runs of one dimension
+bash analyze_runs.sh runs/experiments                     # all dimensions of the broad experiment
+bash analyze_runs.sh runs/experiments/dim2/cbf/seed0      # a single run
 ```
 
-`plot_results.py` writes (in `results/`): learning curves, held-out generalization, curriculum behavior,
-filter-on/off gap, safety-vs-efficiency, a summary CSV, and two loss figures:
+The argument is `all` or any folder inside `runs/`. Results are written to the mirrored folder inside `results/` (see the folder layout above). For every `model.pt` found it creates:
+
+- `eval_<run>.png` / `eval_<run>.tex`: per-category bar charts (CBF filter off vs. on) and a LaTeX table
+- `policy_<run>_trajectories.png`: trajectories of the trained policy with the filter off and on
+- `policy_<run>_safety_timeseries.png`: clearance, CBF margin, and filter intervention over time
+
+and, once per `dim<N>` folder:
+
+- below `runs/experiments`: `dim<N>_learning_curves.png`, `dim<N>_training_losses.png`, `dim<N>_evaluation_losses.png`, `dim<N>_heldout_generalization.png`, `dim<N>_curriculum_behavior.png`, `dim<N>_filter_gap.png`, `dim<N>_safety_vs_efficiency.png`, and `dim<N>_summary.csv`
+- below `runs/protocol`: the protocol report and comparison figure (see the protocol section) plus the same plots as above
+
+Options:
+
+| Option | Meaning |
+|---|---|
+| `--episodes N` | evaluation episodes per category (default 50) |
+| `--seed N` | layout seed of the trajectory figures (default 0) |
+| `--categories "dense heldout_dense"` | categories drawn in the trajectory figure |
+| `--force-eval` | run the evaluation episodes again; by default the `final_evaluation.csv` written by the SLURM job is reused and only the figures are redrawn |
+| `--skip-eval`, `--skip-visualization`, `--skip-plots` | skip that part |
+
+A failing step is reported and skipped; the script continues with the remaining runs and exits with status 1 at the end if anything failed. Set `PYTHON=/path/to/python` to choose the interpreter.
+
+### Running the individual tools
+
+```bash
+python -m src.visualize_env --category dense --seed 0     # raw vs. CBF-filtered go-to-goal robot (results/environment/)
+python -m src.visualize_env --all_categories              # layout of every category
+python -m src.visualize_policy --checkpoint runs/experiments/dim2/cbf_adaptive/seed0/model.pt \
+    --categories dense heldout_dense                      # trained policy: trajectories + safety time series
+python -m src.plotting --runs_dir runs/experiments --space_dim 2   # comparison figures of one dim folder
+```
+
+`python -m src.plotting` writes learning curves, held-out generalization, curriculum behavior, filter-on/off gap, safety-vs-efficiency, a summary CSV, and two loss figures:
 
 - `dim2_training_losses.png`: policy loss, value loss, entropy, policy std, approximate KL, clip fraction, mean task / CBF reward per update.
 - `dim2_evaluation_losses.png`: evaluation-time critic loss (MSE between the critic's value estimates and the
@@ -161,16 +221,17 @@ filter-on/off gap, safety-vs-efficiency, a summary CSV, and two loss figures:
 ```bash
 python run_protocol.py --mode all --seeds 3 --total_steps 1000000     # everything, sequentially
 sbatch run_protocol.sbatch                                            # or on the cluster (6 tasks)
-python run_protocol.py --mode report --seeds 3                        # after all tasks finished
+bash analyze_runs.sh runs/protocol/dim2                               # after all tasks finished (report + all figures)
 ```
 
-Outputs: `runs/protocol/dim2/<sparse_only|curriculum>/seed*/`, and in `results/protocol/` the Markdown
+Outputs: `runs/protocol/dim2/<sparse_only|curriculum>/seed*/`, and in `results/protocol/dim2/` the Markdown
 report `dim2_protocol_report.md` (tables for each stage, mean ± std over seeds), `dim2_protocol_summary.csv`,
-`dim2_protocol_comparison.png`, plus the learning-curve and loss figures of both policies.
+`dim2_protocol_comparison.png`, plus the learning-curve and loss figures of both policies. The per-run evaluation and
+trajectory figures are in `results/protocol/dim2/<policy>/seed<N>/`.
 
 ## Experiment scripts
 
-`run_experiments.sbatch` defines 15 training jobs: five methods across three seeds. It also produces a final evaluation table (`final_evaluation.txt` / `.csv`) and a report figure + LaTeX table (`results/per_run/`) for every run.
+`run_experiments.sbatch` defines 15 training jobs: five methods across three seeds, written to `runs/experiments/dim<D>/<method>/seed<N>/`. Each job also writes a final evaluation table (`final_evaluation.txt` / `.csv`); figures are created afterwards with `bash analyze_runs.sh runs/experiments/dim2`.
 
 ### Protocol vs. broad experiment
 
@@ -190,7 +251,9 @@ python run_protocol.py --mode all --seeds 3 --total_steps 1000000
 python run_protocol.py --mode report --seeds 3
 ```
 
-`--mode train` trains one policy/seed, `--mode all` trains both policies across the requested seeds and generates the report, and `--mode report` aggregates already-finished runs.
+`--mode train` trains one policy/seed, `--mode all` trains both policies across the requested seeds and generates the report, and `--mode report` aggregates already-finished runs (without `--seeds`, every finished seed folder is used; `analyze_runs.sh` calls this mode for you).
+
+The broad experiment writes to `runs/experiments/` and `results/experiments/`; the protocol writes to `runs/protocol/` and `results/protocol/`.
 
 Note: results in `runs/` that were produced before the reward-scaling fix (`progress_reward_weight`) and the
 separate gradient clipping in `src/agent.py` are not comparable with new runs; re-run them.
@@ -200,12 +263,16 @@ For 2D:
 ```bash
 mkdir -p logs runs
 sbatch run_experiments.sbatch
+bash analyze_runs.sh runs/experiments/dim2      # when the jobs have finished
 ```
 
 For 3D:
 
 ```bash
 sbatch --export=ALL,SPACE_DIM=3 run_experiments.sbatch
+bash analyze_runs.sh runs/experiments/dim3
 ```
+
+The protocol is submitted the same way with `sbatch run_protocol.sbatch` and analyzed with `bash analyze_runs.sh runs/protocol/dim2`.
 
 The SLURM partition, account, environment modules, and Python virtual environment must be configured for the target cluster before submitting.

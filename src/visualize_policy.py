@@ -1,10 +1,11 @@
 """Visualize a TRAINED policy: trajectories and safety time series (CBF filter off vs. on).
 
-    python visualize_policy.py --checkpoint runs/dim2/cbf_adaptive/seed0/model.pt \\
-        --categories dense dense_noisy heldout_dense --seed 0 --results_dir results
-    python visualize_policy.py --checkpoint ... --show        # also open interactive windows
+    python -m src.visualize_policy --checkpoint runs/experiments/dim2/cbf_adaptive/seed0/model.pt \\
+        --categories dense dense_noisy heldout_dense --seed 0
+    python -m src.visualize_policy --checkpoint ... --show        # also open interactive windows
 
-Saved in --results_dir (run_name is derived from the checkpoint path, e.g. dim2_cbf_adaptive_seed0):
+Saved in --results_dir, which by default MIRRORS the run folder (see src/paths.py), e.g.
+results/experiments/dim2/cbf_adaptive/seed0/ (run_name is derived from the checkpoint path):
     policy_<run_name>_trajectories.png     one row per category: raw policy (filter OFF) vs.
                                            filtered (filter ON) on the identical layout
     policy_<run_name>_safety_timeseries.png  clearance beyond the safety margin, CBF margin,
@@ -19,11 +20,12 @@ import os
 
 import numpy as np
 
-from evaluate import derive_run_name
 from src.agent import PPOAgent
 from src.config import EnvConfig
-from src.env import (CBFNavEnv, describe_outcome, draw_environment, resolve_category_index,
-                     save_and_show)
+from src.env import CBFNavEnv
+from src.paths import derive_run_name, results_directory_for
+from src.visualize_env import (describe_outcome, draw_environment, resolve_category_index,
+                               save_and_show)
 
 
 def load_trained_policy(checkpoint_path):
@@ -205,7 +207,8 @@ def main():
     parser.add_argument("--categories", nargs="+", default=["dense", "dense_noisy", "heldout_dense"],
                         help="category names or indices (one trajectory row each)")
     parser.add_argument("--seed", type=int, default=0, help="layout seed")
-    parser.add_argument("--results_dir", default="results")
+    parser.add_argument("--results_dir", default=None,
+                        help="output folder (default: mirror of the checkpoint folder under results/)")
     parser.add_argument("--show", action="store_true", help="also open interactive windows")
     arguments = parser.parse_args()
 
@@ -215,14 +218,15 @@ def main():
 
     agent, env = load_trained_policy(arguments.checkpoint)
     run_name = derive_run_name(arguments.checkpoint)
+    results_dir = arguments.results_dir or results_directory_for(os.path.dirname(arguments.checkpoint))
     category_indices = [resolve_category_index(argument, env.categories) for argument in arguments.categories]
 
     trajectory_path = plot_trajectory_grid(
         agent, env, category_indices, arguments.seed, run_name,
-        os.path.join(arguments.results_dir, f"policy_{run_name}_trajectories.png"), arguments.show)
+        os.path.join(results_dir, f"policy_{run_name}_trajectories.png"), arguments.show)
     time_series_path = plot_safety_time_series(
         agent, env, category_indices[0], arguments.seed, run_name,
-        os.path.join(arguments.results_dir, f"policy_{run_name}_safety_timeseries.png"), arguments.show)
+        os.path.join(results_dir, f"policy_{run_name}_safety_timeseries.png"), arguments.show)
     print("saved", trajectory_path)
     print("saved", time_series_path)
 
