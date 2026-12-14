@@ -70,7 +70,11 @@ python train.py ${METHOD_FLAGS} \
     --out "${OUTPUT_DIR}"
 
 # Final per-category table (filter on/off, seen and held-out) saved next to the model.
+# final_evaluation.csv is read by plot_results.py; a report figure + LaTeX table per run are
+# written to results/per_run/ (eval_<run_name>.png / .tex).
 python evaluate.py --checkpoint "${OUTPUT_DIR}/model.pt" --episodes 50 \
+    --output_csv "${OUTPUT_DIR}/final_evaluation.csv" \
+    --results_dir "results/per_run" \
     > "${OUTPUT_DIR}/final_evaluation.txt"
 
 echo "Done."

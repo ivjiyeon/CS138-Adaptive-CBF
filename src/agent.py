@@ -161,6 +161,9 @@ class PPOAgent:
         """
         self.config = config or PPOConfig()
         self.actor_critic = ActorCritic(observation_dim, action_dim, self.config.hidden_size)
+        self.policy_parameters = (list(self.actor_critic.policy_net.parameters())
+                                  + [self.actor_critic.log_std])
+        self.value_parameters = list(self.actor_critic.value_net.parameters())
         self.optimizer = torch.optim.Adam(self.actor_critic.parameters(),
                                           lr=self.config.learning_rate)
         self.observation_normalizer = RunningNormalizer(observation_dim)
@@ -219,7 +222,13 @@ class PPOAgent:
                 (used to bootstrap; ignored if the last step ended an episode).
 
         Returns:
-            dict with the last minibatch's "policy_loss", "value_loss" and "entropy".
+            dict with the mean over all minibatches and epochs of
+                "policy_loss": PPO clipped surrogate loss,
+                "value_loss": critic mean squared error against the GAE returns,
+                "entropy": policy entropy (sum over action dimensions),
+                "approx_kl": mean (old_log_prob - new_log_prob), how far the policy moved,
+                "clip_fraction": fraction of samples whose probability ratio was clipped,
+                "policy_std": mean standard deviation of the Gaussian policy.
         """
         config = self.config
         raw_observations = np.asarray(buffer.observations, dtype=np.float64)
@@ -246,7 +255,8 @@ class PPOAgent:
             (advantages - advantages.mean()) / (advantages.std() + 1e-8), dtype=torch.float32)
         returns_tensor = torch.as_tensor(returns, dtype=torch.float32)
 
-        last_stats = {}
+        loss_history = {"policy_loss": [], "value_loss": [], "entropy": [],
+                        "approx_kl": [], "clip_fraction": []}
         for _epoch in range(config.update_epochs):
             shuffled_indices = torch.randperm(num_steps)
             for start_index in range(0, num_steps, config.minibatch_size):
@@ -266,22 +276,32 @@ class PPOAgent:
                               - config.entropy_coef * entropy)
                 self.optimizer.zero_grad()
                 total_loss.backward()
-                nn.utils.clip_grad_norm_(self.actor_critic.parameters(), config.max_grad_norm)
+                # Clip policy and value gradients SEPARATELY: the value loss is much larger than the
+                # policy loss, so a joint norm would be dominated by it and shrink the policy update.
+                nn.utils.clip_grad_norm_(self.policy_parameters, config.max_grad_norm)
+                nn.utils.clip_grad_norm_(self.value_parameters, config.max_grad_norm)
                 self.optimizer.step()
-                last_stats = {"policy_loss": policy_loss.item(),
-                              "value_loss": value_loss.item(),
-                              "entropy": entropy.item()}
+                loss_history["policy_loss"].append(policy_loss.item())
+                loss_history["value_loss"].append(value_loss.item())
+                loss_history["entropy"].append(entropy.item())
+                loss_history["approx_kl"].append((old_log_probs[batch_indices] - new_log_probs).mean().item())
+                loss_history["clip_fraction"].append(
+                    ((probability_ratio - 1.0).abs() > config.clip_range).float().mean().item())
 
         self.observation_normalizer.update(raw_observations)
-        return last_stats
+        mean_stats = {name: float(np.mean(values)) for name, values in loss_history.items()}
+        mean_stats["policy_std"] = float(self.actor_critic.log_std.exp().mean().item())
+        return mean_stats
 
     # ----------------------------------------------------------- save/load
-    def save(self, path, env_config=None):
+    def save(self, path, env_config=None, metadata=None):
         """Save network weights, observation statistics and (optionally) the env config.
 
         Args:
             path: str. Output file path (.pt).
             env_config: dict or None. EnvConfig as a dict, stored so evaluation can rebuild the env.
+            metadata: dict or None. Free-form information stored with the model, e.g.
+                {"train_categories": [...]} so evaluation knows which categories were trained on.
 
         Returns:
             None.
@@ -290,7 +310,8 @@ class PPOAgent:
                     "normalizer": (self.observation_normalizer.mean,
                                    self.observation_normalizer.variance,
                                    self.observation_normalizer.count),
-                    "env_config": env_config}, path)
+                    "env_config": env_config,
+                    "metadata": metadata or {}}, path)
 
     @classmethod
     def load(cls, path, observation_dim, action_dim):

@@ -10,10 +10,10 @@ Toggle:  env.apply_filter = True/False decides whether the filtered or the raw a
          evaluated (violation rate, intervention magnitude) without executing the filter.
 
 Visualization (matplotlib, imported lazily so training does not need a display):
-    python env.py --space_dim 2 --category dense --seed 0      # raw vs. CBF-filtered go-to-goal robot
-    python env.py --space_dim 3 --category medium --seed 1     # same in 3D
-    python env.py --all_categories --seed 0                    # gallery of all category layouts
-    python env.py --show                                       # also open an interactive window
+    python -m src.env --space_dim 2 --category dense --seed 0      # raw vs. CBF-filtered go-to-goal robot
+    python -m src.env --space_dim 3 --category medium --seed 1     # same in 3D
+    python -m src.env --all_categories --seed 0                    # gallery of all category layouts
+    python -m src.env --show                                       # also open an interactive window
 Figures are saved in results/ by default.
 """
 import argparse
@@ -187,7 +187,9 @@ class CBFNavEnv(gym.Env):
                 clearance: distance to nearest obstacle surface after the step,
                 preferred_margin: preferred extra clearance output by the policy (0 if disabled),
                 collided / reached_goal / ever_violated / safe_success: bool episode flags,
-                path_efficiency: start-goal distance / travelled distance so far.
+                path_efficiency: start-goal distance / travelled distance so far,
+                task_reward / cbf_reward: the two reward components before weighting
+                (reward = task_reward + cbf_reward_weight * cbf_reward [+ preference reward]).
         """
         config, random_generator = self.config, self.np_random
         clipped_action = np.clip(np.asarray(action, dtype=np.float64), -1.0, 1.0)
@@ -228,7 +230,7 @@ class CBFNavEnv(gym.Env):
             self.ever_violated = True
 
         # Rewards
-        task_reward = ((previous_goal_distance - goal_distance)
+        task_reward = (config.progress_reward_weight * (previous_goal_distance - goal_distance)
                        + config.goal_bonus * reached_goal
                        - config.collision_penalty * collided
                        - 0.01)
@@ -253,6 +255,8 @@ class CBFNavEnv(gym.Env):
             "ever_violated": self.ever_violated,
             "safe_success": bool(reached_goal and not collided and not self.ever_violated),
             "path_efficiency": self.start_goal_distance / max(self.path_length, 1e-8),
+            "task_reward": float(task_reward),
+            "cbf_reward": float(cbf_reward),
         }
         return self._build_observation(), float(reward), terminated, truncated, info
 

@@ -63,6 +63,10 @@ class EnvConfig:
             False -> execute the raw policy action (unfiltered evaluation).
 
     Rewards (Eqs. 4-5):
+        progress_reward_weight: Multiplier of the per-step progress toward the goal. With
+            max_speed * time_step = 0.1 the raw progress is at most 0.1 per step, which the CBF
+            reward (up to cbf_reward_weight per step) would drown out; 10 makes the two terms
+            comparable. Lower it or raise cbf_reward_weight to trade task speed for safety.
         goal_bonus: Reward for reaching the goal.
         collision_penalty: Penalty for hitting an obstacle.
         cbf_reward_weight: lambda_CBF, weight of the CBF reward term.
@@ -86,6 +90,7 @@ class EnvConfig:
     cbf_alpha: float = 1.0
     apply_filter: bool = True
 
+    progress_reward_weight: float = 10.0
     goal_bonus: float = 10.0
     collision_penalty: float = 10.0
     cbf_reward_weight: float = 0.5
