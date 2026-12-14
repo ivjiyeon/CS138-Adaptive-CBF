@@ -172,6 +172,26 @@ report `dim2_protocol_report.md` (tables for each stage, mean ± std over seeds)
 
 `run_experiments.sbatch` defines 15 training jobs: five methods across three seeds. It also produces a final evaluation table (`final_evaluation.txt` / `.csv`) and a report figure + LaTeX table (`results/per_run/`) for every run.
 
+### Protocol vs. broad experiment
+
+The repository provides two different experiment entry points:
+
+- `run_protocol.py` / `run_protocol.sbatch` run a focused transfer-learning experiment. They compare a policy trained only on `sparse` against a new policy trained with an easy-to-hard curriculum. The sparse-only policy is also evaluated on `dense`, `narrow`, noisy, and held-out categories to measure transfer. This uses 2 policies x 3 seeds = 6 runs.
+- `run_experiments.sbatch` runs a broader method comparison. It compares 5 configurations across 3 seeds: plain RL, uniform CBF, fixed-curriculum CBF, adaptive-curriculum CBF, and adaptive-curriculum CBF with a preferred safety margin. This uses 5 methods x 3 seeds = 15 runs.
+
+Use `run_protocol.py` to answer the specific question "Does curriculum training transfer better than training only on sparse environments?" Use `run_experiments.sbatch` to compare the overall performance of all implemented safety and curriculum methods.
+
+The protocol runs in three modes:
+
+```bash
+python run_protocol.py --mode train --policy sparse_only --seed 0
+python run_protocol.py --mode train --policy curriculum --seed 0
+python run_protocol.py --mode all --seeds 3 --total_steps 1000000
+python run_protocol.py --mode report --seeds 3
+```
+
+`--mode train` trains one policy/seed, `--mode all` trains both policies across the requested seeds and generates the report, and `--mode report` aggregates already-finished runs.
+
 Note: results in `runs/` that were produced before the reward-scaling fix (`progress_reward_weight`) and the
 separate gradient clipping in `src/agent.py` are not comparable with new runs; re-run them.
 
