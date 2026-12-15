@@ -1,86 +1,86 @@
 # Protocol results (2D, safety=cbf)
 
-- Training steps per policy: 1,000,000
-- Final evaluation: 50 episodes per category on fixed seeded layouts
-- Seeds finished: sparse_only=3, curriculum=3
-- Values are mean ± std over seeds. 'off' = raw policy action executed; 'on' = CBF filter executed too.
+- Training steps per policy: 2,500,000
+- Final evaluation: 200 episodes per category on fixed seeded layouts
+- Seeds finished: sparse_only=10, curriculum=10
+- Values are mean [95% bootstrap CI] over seeds; Δ are paired by seed, * = CI excludes 0. 'off' = raw policy action executed; 'on' = CBF filter executed too.
 
 ## Stage 1 - policy trained only on the sparse environment, evaluated on sparse
 
-| filter | safe success | goal rate | collision | CBF viol. rate | path eff. |
-|---|---|---|---|---|---|
-| off | 0.83 ± 0.03 | 0.87 ± 0.03 | 0.09 ± 0.02 | 0.04 ± 0.00 | 1.03 ± 0.00 |
-| on | 0.94 ± 0.03 | 0.94 ± 0.03 | 0.00 ± 0.00 | 0.08 ± 0.02 | 1.03 ± 0.00 |
+| filter | safe success | goal rate | collision | timeout | CBF viol. rate | SPL |
+|---|---|---|---|---|---|---|
+| off | 0.00 | 0.00 [0.00, 0.00] | 0.04 [0.02, 0.06] | 0.96 [0.93, 0.98] | 0.00 [0.00, 0.01] | 0.00 |
+| on | 0.00 [0.00, 0.00] | 0.00 [0.00, 0.00] | 0.01 [0.00, 0.02] | 0.99 [0.98, 1.00] | 0.02 [0.01, 0.03] | 0.00 [0.00, 0.00] |
 
 ## Stage 2 - the same policy on denser environments
 
 Filter off:
 
-| category | safe success | goal rate | collision | CBF viol. rate | path eff. | Δ safe success vs sparse |
-|---|---|---|---|---|---|---|
-| sparse (trained on) | 0.83 ± 0.03 | 0.87 ± 0.03 | 0.09 ± 0.02 | 0.04 ± 0.00 | 1.03 ± 0.00 | +0.00 |
-| medium | 0.03 ± 0.04 | 0.03 ± 0.04 | 0.32 ± 0.04 | 0.07 ± 0.02 | 0.97 | -0.81 |
-| dense | 0.01 ± 0.02 | 0.02 ± 0.02 | 0.53 ± 0.11 | 0.15 ± 0.01 | 0.75 ± 0.08 | -0.82 |
-| narrow | 0.02 ± 0.02 | 0.03 ± 0.02 | 0.59 ± 0.15 | 0.14 ± 0.03 | 0.87 ± 0.03 | -0.81 |
-| dense_noisy | 0.01 ± 0.01 | 0.03 ± 0.02 | 0.58 ± 0.09 | 0.13 ± 0.02 | 0.76 ± 0.12 | -0.83 |
-| heldout_dense | 0.01 ± 0.01 | 0.03 ± 0.02 | 0.63 ± 0.15 | 0.17 ± 0.03 | 0.82 ± 0.08 | -0.83 |
-| heldout_narrow | 0.01 ± 0.01 | 0.03 ± 0.02 | 0.71 ± 0.12 | 0.20 ± 0.06 | 0.79 ± 0.05 | -0.83 |
-| heldout_big | 0.01 ± 0.01 | 0.01 ± 0.01 | 0.67 ± 0.18 | 0.14 ± 0.05 | 0.97 | -0.83 |
+| category | safe success | goal rate | collision | timeout | CBF viol. rate | SPL | Δ safe success vs sparse |
+|---|---|---|---|---|---|---|---|
+| sparse (trained on) | 0.00 | 0.00 [0.00, 0.00] | 0.04 [0.02, 0.06] | 0.96 [0.93, 0.98] | 0.00 [0.00, 0.01] | 0.00 | +0.00 [+0.00, +0.00] |
+| medium | 0.00 [0.00, 0.00] | 0.00 [0.00, 0.01] | 0.11 [0.06, 0.18] | 0.88 [0.81, 0.94] | 0.01 [0.01, 0.02] | 0.00 [0.00, 0.00] | +0.00 [+0.00, +0.00] |
+| dense | 0.00 [0.00, 0.01] | 0.00 [0.00, 0.01] | 0.20 [0.13, 0.29] | 0.80 [0.70, 0.87] | 0.02 [0.01, 0.03] | 0.00 [0.00, 0.00] | +0.00 [+0.00, +0.01] |
+| narrow | 0.00 [0.00, 0.00] | 0.00 [0.00, 0.00] | 0.20 [0.12, 0.31] | 0.80 [0.69, 0.88] | 0.02 [0.01, 0.03] | 0.00 [0.00, 0.00] | +0.00 [+0.00, +0.00] |
+| dense_noisy | 0.00 [0.00, 0.00] | 0.00 [0.00, 0.00] | 0.20 [0.14, 0.29] | 0.79 [0.70, 0.86] | 0.02 [0.01, 0.03] | 0.00 [0.00, 0.00] | +0.00 [+0.00, +0.00] |
+| heldout_dense | 0.00 | 0.00 [0.00, 0.00] | 0.26 [0.18, 0.36] | 0.74 [0.64, 0.82] | 0.02 [0.01, 0.04] | 0.00 | +0.00 [+0.00, +0.00] |
+| heldout_narrow | 0.00 | 0.00 [0.00, 0.00] | 0.31 [0.23, 0.42] | 0.69 [0.58, 0.77] | 0.03 [0.01, 0.04] | 0.00 | +0.00 [+0.00, +0.00] |
+| heldout_big | 0.00 | 0.00 | 0.32 [0.24, 0.43] | 0.68 [0.57, 0.76] | 0.02 [0.01, 0.05] | 0.00 | +0.00 [+0.00, +0.00] |
 
 Filter on:
 
-| category | safe success | goal rate | collision | CBF viol. rate | path eff. | Δ safe success vs sparse |
-|---|---|---|---|---|---|---|
-| sparse (trained on) | 0.94 ± 0.03 | 0.94 ± 0.03 | 0.00 ± 0.00 | 0.08 ± 0.02 | 1.03 ± 0.00 | +0.00 |
-| medium | 0.05 ± 0.04 | 0.05 ± 0.04 | 0.00 ± 0.00 | 0.16 ± 0.01 | 0.97 ± 0.01 | -0.89 |
-| dense | 0.05 ± 0.04 | 0.05 ± 0.04 | 0.01 ± 0.01 | 0.33 ± 0.04 | 0.87 ± 0.02 | -0.89 |
-| narrow | 0.05 ± 0.04 | 0.07 ± 0.06 | 0.01 ± 0.01 | 0.35 ± 0.06 | 0.91 ± 0.00 | -0.89 |
-| dense_noisy | 0.04 ± 0.03 | 0.05 ± 0.04 | 0.02 ± 0.00 | 0.30 ± 0.03 | 0.82 ± 0.01 | -0.90 |
-| heldout_dense | 0.01 ± 0.01 | 0.04 ± 0.03 | 0.02 ± 0.02 | 0.42 ± 0.06 | 0.85 ± 0.06 | -0.93 |
-| heldout_narrow | 0.04 ± 0.03 | 0.07 ± 0.06 | 0.01 ± 0.01 | 0.53 ± 0.10 | 0.86 ± 0.01 | -0.90 |
-| heldout_big | 0.01 ± 0.02 | 0.03 ± 0.02 | 0.04 ± 0.00 | 0.50 ± 0.16 | 0.83 ± 0.09 | -0.93 |
+| category | safe success | goal rate | collision | timeout | CBF viol. rate | SPL | Δ safe success vs sparse |
+|---|---|---|---|---|---|---|---|
+| sparse (trained on) | 0.00 [0.00, 0.00] | 0.00 [0.00, 0.00] | 0.01 [0.00, 0.02] | 0.99 [0.98, 1.00] | 0.02 [0.01, 0.03] | 0.00 [0.00, 0.00] | +0.00 [+0.00, +0.00] |
+| medium | 0.00 [0.00, 0.01] | 0.00 [0.00, 0.01] | 0.03 [0.02, 0.05] | 0.96 [0.94, 0.98] | 0.06 [0.03, 0.09] | 0.00 [0.00, 0.01] | +0.00 [+0.00, +0.00] |
+| dense | 0.00 [0.00, 0.01] | 0.00 [0.00, 0.01] | 0.07 [0.05, 0.09] | 0.92 [0.90, 0.95] | 0.10 [0.05, 0.15] | 0.00 [0.00, 0.01] | +0.00 [+0.00, +0.01] |
+| narrow | 0.00 [0.00, 0.00] | 0.00 [0.00, 0.01] | 0.08 [0.06, 0.11] | 0.91 [0.88, 0.94] | 0.09 [0.04, 0.16] | 0.00 [0.00, 0.00] | +0.00 [+0.00, +0.00] |
+| dense_noisy | 0.00 [0.00, 0.01] | 0.00 [0.00, 0.01] | 0.10 [0.07, 0.12] | 0.90 [0.88, 0.92] | 0.08 [0.04, 0.14] | 0.00 [0.00, 0.00] | +0.00 [+0.00, +0.00] |
+| heldout_dense | 0.00 [0.00, 0.00] | 0.00 [0.00, 0.01] | 0.13 [0.10, 0.16] | 0.86 [0.83, 0.89] | 0.12 [0.06, 0.20] | 0.00 [0.00, 0.00] | +0.00 [+0.00, +0.00] |
+| heldout_narrow | 0.00 [0.00, 0.00] | 0.00 [0.00, 0.01] | 0.16 [0.12, 0.19] | 0.84 [0.80, 0.88] | 0.15 [0.07, 0.25] | 0.00 [0.00, 0.00] | +0.00 [+0.00, +0.00] |
+| heldout_big | 0.00 [0.00, 0.00] | 0.00 [0.00, 0.01] | 0.18 [0.15, 0.21] | 0.82 [0.78, 0.85] | 0.14 [0.07, 0.25] | 0.00 [0.00, 0.00] | +0.00 [+0.00, +0.00] |
 
-Key numbers (filter off): safe success 0.83 ± 0.03 on sparse -> 0.01 ± 0.02 on dense (-0.82).
+Key numbers (filter off): safe success 0.00 on sparse -> 0.00 [0.00, 0.01] on dense (+0.00 [+0.00, +0.01]).
 
-## Stage 3 - policy trained with the 'fixed' easy-to-hard curriculum, evaluated on the complex environments
+## Stage 3 - policy trained with the 'adaptive' curriculum, evaluated on the complex environments
 
 Filter off (safe success; Δ = curriculum - sparse_only):
 
 | category | curriculum | sparse_only | Δ |
 |---|---|---|---|
-| dense | 0.23 ± 0.01 | 0.01 ± 0.02 | +0.21 |
-| narrow | 0.27 ± 0.03 | 0.02 ± 0.02 | +0.25 |
-| dense_noisy | 0.21 ± 0.02 | 0.01 ± 0.01 | +0.20 |
-| heldout_dense | 0.18 ± 0.02 | 0.01 ± 0.01 | +0.17 |
-| heldout_narrow | 0.12 ± 0.03 | 0.01 ± 0.01 | +0.11 |
-| heldout_big | 0.14 ± 0.07 | 0.01 ± 0.01 | +0.13 |
+| dense | 0.02 [0.00, 0.05] | 0.00 [0.00, 0.01] | +0.02 [-0.01, +0.05] |
+| narrow | 0.02 [0.00, 0.06] | 0.00 [0.00, 0.00] | +0.02 [-0.00, +0.06] |
+| dense_noisy | 0.02 [0.00, 0.06] | 0.00 [0.00, 0.00] | +0.02 [-0.00, +0.06] |
+| heldout_dense | 0.01 [0.00, 0.03] | 0.00 | +0.01 [+0.00, +0.03] |
+| heldout_narrow | 0.01 [0.00, 0.03] | 0.00 | +0.01 [+0.00, +0.03] |
+| heldout_big | 0.02 [0.00, 0.04] | 0.00 | +0.02 [+0.00, +0.04]* |
 
 Filter on (safe success; Δ = curriculum - sparse_only):
 
 | category | curriculum | sparse_only | Δ |
 |---|---|---|---|
-| dense | 0.73 ± 0.05 | 0.05 ± 0.04 | +0.68 |
-| narrow | 0.59 ± 0.09 | 0.05 ± 0.04 | +0.55 |
-| dense_noisy | 0.58 ± 0.00 | 0.04 ± 0.03 | +0.54 |
-| heldout_dense | 0.46 ± 0.06 | 0.01 ± 0.01 | +0.45 |
-| heldout_narrow | 0.27 ± 0.04 | 0.04 ± 0.03 | +0.23 |
-| heldout_big | 0.27 ± 0.08 | 0.01 ± 0.02 | +0.26 |
+| dense | 0.05 [0.00, 0.13] | 0.00 [0.00, 0.01] | +0.04 [-0.01, +0.13] |
+| narrow | 0.05 [0.00, 0.12] | 0.00 [0.00, 0.00] | +0.05 [+0.00, +0.12]* |
+| dense_noisy | 0.04 [0.00, 0.11] | 0.00 [0.00, 0.01] | +0.04 [-0.00, +0.11] |
+| heldout_dense | 0.03 [0.00, 0.08] | 0.00 [0.00, 0.00] | +0.03 [-0.00, +0.08] |
+| heldout_narrow | 0.03 [0.00, 0.07] | 0.00 [0.00, 0.00] | +0.03 [+0.00, +0.07]* |
+| heldout_big | 0.03 [0.01, 0.07] | 0.00 [0.00, 0.00] | +0.03 [+0.01, +0.07]* |
 
 Full metrics of the curriculum policy (filter off):
 
-| category | safe success | goal rate | collision | CBF viol. rate | path eff. |
-|---|---|---|---|---|---|
-| sparse | 0.81 ± 0.05 | 0.87 ± 0.04 | 0.09 ± 0.01 | 0.04 ± 0.00 | 1.03 ± 0.00 |
-| medium | 0.53 ± 0.04 | 0.61 ± 0.03 | 0.35 ± 0.03 | 0.11 ± 0.02 | 1.03 ± 0.00 |
-| dense | 0.23 ± 0.01 | 0.38 ± 0.00 | 0.58 ± 0.02 | 0.23 ± 0.02 | 1.03 ± 0.00 |
-| narrow | 0.27 ± 0.03 | 0.37 ± 0.04 | 0.58 ± 0.04 | 0.21 ± 0.04 | 1.02 ± 0.01 |
-| dense_noisy | 0.21 ± 0.02 | 0.39 ± 0.01 | 0.56 ± 0.00 | 0.22 ± 0.02 | 0.98 ± 0.00 |
-| heldout_dense | 0.18 ± 0.02 | 0.31 ± 0.02 | 0.65 ± 0.01 | 0.26 ± 0.03 | 1.01 ± 0.00 |
-| heldout_narrow | 0.12 ± 0.03 | 0.19 ± 0.01 | 0.76 ± 0.02 | 0.27 ± 0.05 | 0.99 ± 0.01 |
-| heldout_big | 0.14 ± 0.07 | 0.18 ± 0.07 | 0.75 ± 0.03 | 0.27 ± 0.07 | 1.01 ± 0.01 |
+| category | safe success | goal rate | collision | timeout | CBF viol. rate | SPL |
+|---|---|---|---|---|---|---|
+| sparse | 0.03 [0.00, 0.09] | 0.03 [0.00, 0.10] | 0.09 [0.06, 0.12] | 0.88 [0.80, 0.94] | 0.01 [0.00, 0.01] | 0.03 [0.00, 0.08] |
+| medium | 0.02 [0.00, 0.06] | 0.03 [0.00, 0.08] | 0.20 [0.14, 0.27] | 0.77 [0.68, 0.85] | 0.02 [0.01, 0.03] | 0.02 [0.00, 0.06] |
+| dense | 0.02 [0.00, 0.05] | 0.03 [0.00, 0.07] | 0.40 [0.29, 0.52] | 0.57 [0.44, 0.70] | 0.05 [0.03, 0.09] | 0.02 [0.00, 0.05] |
+| narrow | 0.02 [0.00, 0.06] | 0.03 [0.00, 0.09] | 0.50 [0.36, 0.66] | 0.46 [0.30, 0.62] | 0.09 [0.04, 0.16] | 0.02 [0.00, 0.06] |
+| dense_noisy | 0.02 [0.00, 0.06] | 0.03 [0.00, 0.09] | 0.41 [0.30, 0.53] | 0.56 [0.42, 0.69] | 0.06 [0.03, 0.09] | 0.02 [0.00, 0.05] |
+| heldout_dense | 0.01 [0.00, 0.03] | 0.02 [0.00, 0.05] | 0.57 [0.42, 0.72] | 0.41 [0.25, 0.57] | 0.12 [0.06, 0.20] | 0.01 [0.00, 0.03] |
+| heldout_narrow | 0.01 [0.00, 0.03] | 0.02 [0.00, 0.05] | 0.65 [0.49, 0.81] | 0.33 [0.16, 0.49] | 0.17 [0.08, 0.27] | 0.01 [0.00, 0.03] |
+| heldout_big | 0.02 [0.00, 0.04] | 0.02 [0.00, 0.05] | 0.68 [0.53, 0.83] | 0.30 [0.15, 0.46] | 0.19 [0.09, 0.30] | 0.01 [0.00, 0.03] |
 
 ## Notes
 
-- Differences smaller than the seed-to-seed std are not reliable; use more seeds / episodes.
+- Only differences marked * have a bootstrap interval that excludes 0.
 - In the learning-curve figures 'seen' means *categories trained on* and 'heldout' means *categories never trained on*, so these groups differ between the two policies. Compare the policies with the per-category tables above and with dim*_protocol_comparison.png.
 - Policies are compared at an equal number of training steps.
