@@ -14,7 +14,9 @@ Files written for a dim<D> results folder:
     safety_vs_efficiency.png      safe success vs. path efficiency / goal rate
     training_losses.png           PPO policy / value loss, entropy, KL, clip fraction, rewards
     evaluation_losses.png         critic loss, episode return and CBF penalty
-    summary.csv                   final mean +- std of the main metrics per method
+    summary.csv                   final mean and 95% bootstrap CI over seeds per method / split / filter
+    comparison_report.md          headline tables (filter off and on side by side) and paired
+                                  differences of the adaptive curriculum vs. every baseline (src/report.py)
 
 Per-run evaluation report (plot_evaluation / write_latex_table) and the protocol comparison
 (plot_protocol_comparison) are written by evaluate.py and run_protocol.py.
@@ -33,22 +35,27 @@ from matplotlib.ticker import FuncFormatter
 
 from src.config import ALL_CATEGORIES, HELD_OUT_CATEGORIES
 from src.paths import results_directory_for
+from src.stats import bootstrap_mean_ci
 
-METHOD_ORDER = ["rl", "cbf", "cbf_fixed", "cbf_adaptive", "cbf_adaptive_pref",
-                "sparse_only", "curriculum"]
+METHOD_ORDER = ["rl", "cbf", "cbf_fixed", "cbf_mix_static", "cbf_mix_replay", "cbf_adaptive",
+                "cbf_adaptive_pref", "sparse_only", "curriculum"]
 METHOD_LABELS = {
     "rl": "Standard RL",
     "cbf": "CBF-RL (uniform sampling)",
     "cbf_fixed": "CBF-RL + fixed curriculum",
+    "cbf_mix_static": "CBF-RL + adaptive's overall mix (static)",
+    "cbf_mix_replay": "CBF-RL + adaptive's schedule (replayed)",
     "cbf_adaptive": "CBF-RL + adaptive curriculum",
     "cbf_adaptive_pref": "CBF-RL + adaptive curriculum + adaptive safety",
     "sparse_only": "Trained on sparse only",
-    "curriculum": "Trained with easy-to-hard curriculum",
+    "curriculum": "Trained with adaptive curriculum",
 }
-SUMMARY_METRICS = ("safe_success", "collision_rate", "goal_rate",
-                   "violation_rate", "violation_magnitude", "path_efficiency")
+SUMMARY_METRICS = ("safe_success", "collision_rate", "timeout_rate", "goal_rate",
+                   "violation_rate", "violation_magnitude", "path_efficiency", "spl")
 FINAL_EVALUATION_METRICS = ("violation_rate", "violation_magnitude", "intervention_magnitude",
-                            "collision_rate", "goal_rate", "safe_success", "path_efficiency")
+                            "collision_rate", "timeout_rate", "goal_rate", "safe_success",
+                            "path_efficiency", "spl")
+CURVE_RESAMPLES = 2000   # bootstrap resamples per point of a learning curve (keeps plotting fast)
 
 
 # ====================================================================== data loading
@@ -169,6 +176,45 @@ def method_label(method_name):
     return METHOD_LABELS.get(method_name, method_name)
 
 
+def ci_band(values, num_resamples=CURVE_RESAMPLES):
+    """Mean and 95% bootstrap interval over seeds for every column of a (seeds, points) array.
+
+    Args:
+        values: np.ndarray, shape (num_seeds, num_points).
+        num_resamples: int. Bootstrap resamples.
+
+    Returns:
+        (mean, low, high), each np.ndarray of shape (num_points,).
+    """
+    return bootstrap_mean_ci(values, num_resamples=num_resamples)
+
+
+def ci_error_bar(values):
+    """Mean and asymmetric error-bar lengths of the 95% bootstrap interval (for axis.bar yerr).
+
+    Args:
+        values: array-like of per-seed values.
+
+    Returns:
+        (mean, [lower_length, upper_length]); zeros for undefined or single-seed values.
+    """
+    mean_value, low, high = bootstrap_mean_ci(values)
+    if np.isnan(mean_value):
+        return float("nan"), [0.0, 0.0]
+    return mean_value, [mean_value - low, high - mean_value]
+
+
+def has_column(run_list, column_name):
+    """Args:
+        run_list: list of run dicts from discover_runs.
+        column_name: str. metrics.csv column.
+
+    Returns:
+        bool. True if every run logged that column (older runs may lack new metrics).
+    """
+    return all(column_name in run["metrics"] for run in run_list)
+
+
 def stack_over_seeds(run_list, column_name):
     """Stack one metrics.csv column across seeds (truncated to the shortest run).
 
@@ -250,8 +296,8 @@ def plot_learning_curves(runs_by_method, space_dim, results_dir):
     """Learning curves: safe success, collision rate and CBF violation rate vs. training steps.
 
     Top row = training categories (seen), bottom row = held-out categories. Lines are the
-    mean over seeds, shaded bands are +-1 standard deviation. All values come from the
-    UNFILTERED policy evaluated during training.
+    mean over seeds, shaded bands are 95% bootstrap intervals of that mean. All values come
+    from the UNFILTERED policy evaluated during training.
 
     Args:
         runs_by_method: output of discover_runs.
@@ -263,28 +309,31 @@ def plot_learning_curves(runs_by_method, space_dim, results_dir):
     """
     metric_panels = [("safe_success", "Safe success rate"),
                      ("collision_rate", "Collision rate"),
+                     ("timeout_rate", "Timeout rate"),
                      ("violation_rate", "CBF violation rate")]
     split_rows = [("seen", "seen (training) categories"), ("heldout", "held-out categories")]
-    figure, axes = plt.subplots(len(split_rows), len(metric_panels), figsize=(15, 8), sharex=True)
+    figure, axes = plt.subplots(len(split_rows), len(metric_panels), figsize=(20, 8), sharex=True)
 
     for row_index, (split_prefix, split_title) in enumerate(split_rows):
         for column_index, (metric_name, metric_title) in enumerate(metric_panels):
             axis = axes[row_index, column_index]
             for method_name, run_list in runs_by_method.items():
+                if not has_column(run_list, f"{split_prefix}_{metric_name}"):
+                    continue
                 training_steps, values = stack_over_seeds(run_list, f"{split_prefix}_{metric_name}")
-                mean_values, std_values = values.mean(axis=0), values.std(axis=0)
+                mean_values, low_values, high_values = ci_band(values)
                 axis.plot(training_steps, mean_values, color=method_color(method_name),
                           label=method_label(method_name), linewidth=2)
-                axis.fill_between(training_steps, mean_values - std_values, mean_values + std_values,
+                axis.fill_between(training_steps, low_values, high_values,
                                   color=method_color(method_name), alpha=0.2)
-            axis.set_title(f"{metric_title} - {split_title}")
+            axis.set_title(f"{metric_title} - {split_title}", fontsize=10)
             axis.set_ylim(-0.02, 1.02)
             axis.grid(alpha=0.3)
             format_steps_axis(axis)
             if row_index == len(split_rows) - 1:
                 axis.set_xlabel("training environment steps")
     axes[0, 0].legend(fontsize=8, loc="best")
-    figure.suptitle(f"Learning curves ({space_dim}D, unfiltered policy, mean +- std over seeds)")
+    figure.suptitle(f"Learning curves ({space_dim}D, unfiltered policy, mean and 95% bootstrap CI over seeds)")
     figure.tight_layout()
     return save_figure(figure, results_dir, "learning_curves.png")
 
@@ -293,8 +342,8 @@ def plot_learning_curves(runs_by_method, space_dim, results_dir):
 def plot_heldout_generalization(runs_by_method, space_dim, results_dir):
     """Grouped bars: final safe success and violation rate on each held-out category.
 
-    Uses the last evaluation row of metrics.csv (unfiltered policy). Error bars are the
-    standard deviation over seeds.
+    Uses the last evaluation row of metrics.csv (unfiltered policy). Error bars are 95%
+    bootstrap intervals over seeds.
 
     Args:
         runs_by_method: output of discover_runs.
@@ -313,13 +362,14 @@ def plot_heldout_generalization(runs_by_method, space_dim, results_dir):
 
     for axis, (metric_name, metric_title) in zip(axes, metric_panels):
         for method_index, (method_name, run_list) in enumerate(runs_by_method.items()):
-            means, stds = [], []
+            means, error_lengths = [], []
             for category_name in category_names:
                 final_values = [run["metrics"][f"{metric_name}_{category_name}"][-1] for run in run_list]
-                means.append(np.mean(final_values))
-                stds.append(np.std(final_values))
+                mean_value, error_length = ci_error_bar(final_values)
+                means.append(mean_value)
+                error_lengths.append(error_length)
             positions = np.arange(len(category_names)) + (method_index - (num_methods - 1) / 2) * bar_width
-            axis.bar(positions, means, bar_width, yerr=stds, capsize=3,
+            axis.bar(positions, means, bar_width, yerr=np.array(error_lengths).T, capsize=3,
                      color=method_color(method_name), label=method_label(method_name))
         axis.set_xticks(np.arange(len(category_names)))
         axis.set_xticklabels(category_names)
@@ -350,7 +400,8 @@ def plot_curriculum_behavior(runs_by_method, space_dim, results_dir):
     Returns:
         str or None. Path of the saved figure, or None if no adaptive run exists.
     """
-    adaptive_methods = [name for name in runs_by_method if "adaptive" in name and name != "rl"]
+    adaptive_methods = [name for name in runs_by_method
+                        if ("adaptive" in name or "mix" in name) and name != "rl"]
     if not adaptive_methods:
         print("No adaptive-curriculum runs found; skipping curriculum behavior plot.")
         return None
@@ -376,7 +427,7 @@ def plot_curriculum_behavior(runs_by_method, space_dim, results_dir):
         probability_axis.stackplot(training_steps, probability_series, labels=category_names, alpha=0.85)
         probability_axis.set_ylim(0, 1)
         probability_axis.set_ylabel("sampling probability")
-        probability_axis.set_title(f"{method_label(method_name)}: curriculum sampling distribution")
+        probability_axis.set_title(f"{method_label(method_name)}: curriculum sampling distribution", fontsize=9)
         probability_axis.legend(fontsize=8, loc="upper left", ncol=2)
 
         heatmap = heatmap_axis.imshow(np.array(violation_series), aspect="auto", origin="lower",
@@ -402,7 +453,7 @@ def plot_filter_gap(runs_by_method, space_dim, results_dir):
 
     A small gap between the bars means the policy has internalized safe behavior and no
     longer relies on the runtime filter. Values come from final_evaluation.csv, averaged
-    over the categories of each split and then over seeds (error bars: std over seeds).
+    over the categories of each split and then over seeds (error bars: 95% bootstrap CI).
 
     Args:
         runs_by_method: output of discover_runs.
@@ -420,8 +471,9 @@ def plot_filter_gap(runs_by_method, space_dim, results_dir):
         return None
 
     split_rows = [("seen", "seen categories"), ("heldout", "held-out categories")]
-    metric_panels = [("safe_success", "Safe success rate"), ("violation_rate", "CBF violation rate")]
-    figure, axes = plt.subplots(len(split_rows), len(metric_panels), figsize=(14, 8), squeeze=False)
+    metric_panels = [("safe_success", "Safe success rate"), ("collision_rate", "Collision rate"),
+                     ("timeout_rate", "Timeout rate"), ("violation_rate", "CBF violation rate")]
+    figure, axes = plt.subplots(len(split_rows), len(metric_panels), figsize=(24, 8), squeeze=False)
     method_names = list(methods_with_final)
     positions = np.arange(len(method_names))
     bar_width = 0.38
@@ -430,18 +482,21 @@ def plot_filter_gap(runs_by_method, space_dim, results_dir):
         for column_index, (metric_name, metric_title) in enumerate(metric_panels):
             axis = axes[row_index, column_index]
             for filter_offset, filter_state, hatch in ((-bar_width / 2, "on", ""), (bar_width / 2, "off", "//")):
-                means, stds = [], []
+                means, error_lengths = [], []
                 for method_name in method_names:
                     per_seed_values = [final_group_mean(run["final_rows"], split_name, filter_state, metric_name)
+                                       if metric_name in run["final_rows"][0] else float("nan")
                                        for run in methods_with_final[method_name]]
-                    means.append(np.nanmean(per_seed_values))
-                    stds.append(np.nanstd(per_seed_values))
-                axis.bar(positions + filter_offset, means, bar_width, yerr=stds, capsize=3, hatch=hatch,
+                    mean_value, error_length = ci_error_bar(per_seed_values)
+                    means.append(mean_value)
+                    error_lengths.append(error_length)
+                axis.bar(positions + filter_offset, means, bar_width, yerr=np.array(error_lengths).T,
+                         capsize=3, hatch=hatch,
                          color=[method_color(name) for name in method_names],
                          edgecolor="black", linewidth=0.6)
             axis.set_xticks(positions)
-            axis.set_xticklabels([method_label(name).replace(" + ", "\n+ ") for name in method_names],
-                                 fontsize=7)
+            axis.set_xticklabels([method_label(name) for name in method_names],
+                                 fontsize=7, rotation=35, ha="right")
             axis.set_title(f"{metric_title} - {split_title}")
             axis.set_ylim(0, 1.05)
             axis.grid(axis="y", alpha=0.3)
@@ -451,7 +506,7 @@ def plot_filter_gap(runs_by_method, space_dim, results_dir):
     hatched_patch = plt.Rectangle((0, 0), 1, 1, facecolor="lightgray", edgecolor="black", hatch="//")
     axes[0, 0].legend([solid_patch, hatched_patch], ["CBF filter ON", "CBF filter OFF (raw policy)"],
                       fontsize=8, loc="best")
-    figure.suptitle(f"Does the policy rely on the safety filter? ({space_dim}D, mean +- std over seeds)")
+    figure.suptitle(f"Does the policy rely on the safety filter? ({space_dim}D, mean and 95% bootstrap CI over seeds)")
     figure.tight_layout()
     return save_figure(figure, results_dir, "filter_gap.png")
 
@@ -475,11 +530,14 @@ def plot_safety_vs_efficiency(runs_by_method, space_dim, results_dir):
         str. Path of the saved figure.
     """
     figure, axes = plt.subplots(1, 2, figsize=(13, 5.5))
-    panels = [("heldout_path_efficiency", "Path efficiency (straight-line / travelled)"),
+    panels = [("heldout_path_efficiency", "Path efficiency of successful episodes "
+                                          "(min(1, (start-goal - goal radius) / travelled))"),
               ("heldout_goal_rate", "Goal success rate (any safety outcome)")]
 
     for axis, (horizontal_column, horizontal_title) in zip(axes, panels):
         for method_name, run_list in runs_by_method.items():
+            if not has_column(run_list, horizontal_column):
+                continue
             horizontal_values = np.array([run["metrics"][horizontal_column][-1] for run in run_list])
             safe_success_values = np.array([run["metrics"]["heldout_safe_success"][-1] for run in run_list])
             axis.scatter(horizontal_values, safe_success_values, color=method_color(method_name),
@@ -566,12 +624,19 @@ def plot_training_losses(runs_by_method, space_dim, results_dir, smoothing_windo
               ("approx_kl", "Approximate KL per update", False),
               ("clip_fraction", "PPO clip fraction", False),
               ("mean_task_reward", "Mean per-step task reward", False),
-              ("mean_cbf_reward", "Mean per-step CBF reward (<= 0)", False)]
-    figure, axes = plt.subplots(2, 4, figsize=(20, 8), sharex=True)
+              ("mean_cbf_reward", "Mean per-step CBF reward (<= 0)", False),
+              ("epochs_completed", "PPO epochs before KL early stop", False),
+              ("filter_active_fraction", "Fraction of steps the filter acted", False),
+              ("stall_fraction", "Fraction of stalled steps", False),
+              ("timeout_fraction", "Training-episode timeout fraction", False)]
+    figure, axes = plt.subplots(3, 4, figsize=(20, 12), sharex=True)
     for axis, (column_name, panel_title, use_log_scale) in zip(axes.ravel(), panels):
         for method_name, run_list in methods_with_losses.items():
+            if not all(column_name in run["train_losses"] for run in run_list):
+                continue
             training_steps, values = stack_training_losses(run_list, column_name, smoothing_window)
-            mean_values, std_values = values.mean(axis=0), values.std(axis=0)
+            mean_values = np.nanmean(values, axis=0)
+            std_values = np.nanstd(values, axis=0)
             axis.plot(training_steps, mean_values, color=method_color(method_name),
                       label=method_label(method_name), linewidth=1.8)
             axis.fill_between(training_steps, mean_values - std_values, mean_values + std_values,
@@ -581,7 +646,7 @@ def plot_training_losses(runs_by_method, space_dim, results_dir, smoothing_windo
         axis.set_title(panel_title, fontsize=10)
         axis.grid(alpha=0.3)
         format_steps_axis(axis)
-    for axis in axes[1]:
+    for axis in axes[-1]:
         axis.set_xlabel("training environment steps")
     axes[0, 0].legend(fontsize=7, loc="best")
     figure.suptitle(f"Training losses ({space_dim}D, mean +- std over seeds, "
@@ -641,7 +706,10 @@ def plot_evaluation_losses(runs_by_method, space_dim, results_dir):
 
 # ====================================================================== summary table
 def write_summary_csv(runs_by_method, space_dim, results_dir):
-    """Write final mean and std (over seeds) of the main metrics per method.
+    """Write the mean and 95% bootstrap CI over seeds of the main metrics per method.
+
+    Uses final_evaluation.csv (200+ episodes per category, filter off AND on) when available;
+    runs without it fall back to the last row of metrics.csv (filter off only, few episodes).
 
     Args:
         runs_by_method: output of discover_runs.
@@ -649,21 +717,39 @@ def write_summary_csv(runs_by_method, space_dim, results_dir):
         results_dir: str. Output folder.
 
     Returns:
-        str. Path of the saved CSV. Columns: method, num_seeds, then
-        <seen|heldout>_<metric>_<mean|std> for every metric in SUMMARY_METRICS.
+        str. Path of the saved CSV. One row per (method, split, filter) with columns method, split,
+        filter, source, num_seeds, then <metric>_mean, <metric>_ci_low, <metric>_ci_high.
     """
     os.makedirs(results_dir, exist_ok=True)
     output_path = os.path.join(results_dir, "summary.csv")
     summary_rows = []
     for method_name, run_list in runs_by_method.items():
-        row = {"method": method_name, "num_seeds": len(run_list)}
-        for split_prefix in ("seen", "heldout"):
-            for metric_name in SUMMARY_METRICS:
-                final_values = np.array([run["metrics"][f"{split_prefix}_{metric_name}"][-1]
-                                         for run in run_list])
-                row[f"{split_prefix}_{metric_name}_mean"] = float(np.nanmean(final_values))
-                row[f"{split_prefix}_{metric_name}_std"] = float(np.nanstd(final_values))
-        summary_rows.append(row)
+        final_runs = [run for run in run_list if run["final_rows"]]
+        for split_name in ("seen", "heldout"):
+            for filter_state in ("off", "on"):
+                if final_runs:
+                    source = "final_evaluation"
+                    per_seed = {metric_name: [final_group_mean(run["final_rows"], split_name, filter_state, metric_name)
+                                              if metric_name in run["final_rows"][0] else float("nan")
+                                              for run in final_runs]
+                                for metric_name in SUMMARY_METRICS}
+                    num_seeds = len(final_runs)
+                elif filter_state == "off":
+                    source = "metrics_last_row"
+                    per_seed = {metric_name: [run["metrics"].get(f"{split_name}_{metric_name}", [np.nan])[-1]
+                                              for run in run_list]
+                                for metric_name in SUMMARY_METRICS}
+                    num_seeds = len(run_list)
+                else:
+                    continue
+                row = {"method": method_name, "split": split_name, "filter": filter_state,
+                       "source": source, "num_seeds": num_seeds}
+                for metric_name in SUMMARY_METRICS:
+                    mean_value, low, high = bootstrap_mean_ci(per_seed[metric_name])
+                    row[f"{metric_name}_mean"] = mean_value
+                    row[f"{metric_name}_ci_low"] = low
+                    row[f"{metric_name}_ci_high"] = high
+                summary_rows.append(row)
     with open(output_path, "w", newline="") as output_file:
         csv_writer = csv.DictWriter(output_file, fieldnames=list(summary_rows[0]))
         csv_writer.writeheader()
@@ -672,8 +758,8 @@ def write_summary_csv(runs_by_method, space_dim, results_dir):
 
 
 # ====================================================================== per-run evaluation report
-TABLE_METRICS = ("safe_success", "goal_rate", "collision_rate", "violation_rate",
-                 "violation_magnitude", "intervention_magnitude", "path_efficiency")
+TABLE_METRICS = ("safe_success", "goal_rate", "collision_rate", "timeout_rate", "violation_rate",
+                 "violation_magnitude", "intervention_magnitude", "path_efficiency", "spl")
 
 
 def plot_evaluation(result_rows, run_name, output_path):
@@ -700,9 +786,15 @@ def plot_evaluation(result_rows, run_name, output_path):
     bar_width = 0.38
     metric_panels = [("safe_success", "Safe success rate (higher is better)"),
                      ("collision_rate", "Collision rate (lower is better)"),
+                     ("timeout_rate", "Timeout rate (lower is better)"),
                      ("violation_rate", "CBF violation rate (lower is better)"),
-                     ("path_efficiency", "Path efficiency of successful episodes (higher is better)")]
-    figure, axes = plt.subplots(2, 2, figsize=(14, 8))
+                     ("path_efficiency", "Path efficiency of successful episodes (higher is better)"),
+                     ("spl", "Success weighted by path length (higher is better)")]
+    metric_panels = [panel for panel in metric_panels if panel[0] in result_rows[0]]
+    num_columns = int(np.ceil(len(metric_panels) / 2))
+    figure, axes = plt.subplots(2, num_columns, figsize=(7 * num_columns, 8), squeeze=False)
+    for unused_axis in axes.ravel()[len(metric_panels):]:
+        unused_axis.set_visible(False)
 
     for axis, (metric_name, metric_title) in zip(axes.ravel(), metric_panels):
         for bar_offset, filter_state, hatch, color, label in (
@@ -753,8 +845,11 @@ def write_latex_table(result_rows, run_name, num_episodes, output_path):
         """
         return text.replace("_", "\\_")
 
-    column_titles = ["Category", "Filter", "Safe succ.", "Goal", "Collision",
-                     "Viol. rate", "Viol. mag.", "Interv.", "Path eff."]
+    table_metrics = [metric_name for metric_name in TABLE_METRICS if metric_name in result_rows[0]]
+    titles = {"safe_success": "Safe succ.", "goal_rate": "Goal", "collision_rate": "Collision",
+              "timeout_rate": "Timeout", "violation_rate": "Viol. rate", "violation_magnitude": "Viol. mag.",
+              "intervention_magnitude": "Interv.", "path_efficiency": "Path eff.", "spl": "SPL"}
+    column_titles = ["Category", "Filter"] + [titles[metric_name] for metric_name in table_metrics]
     lines = ["\\begin{table}[t]", "\\centering", "\\small",
              f"\\caption{{Evaluation of {escape(run_name)} ({num_episodes} episodes per category). "
              f"Filter on/off: whether the CBF safety filter is executed at test time. "
@@ -768,7 +863,7 @@ def write_latex_table(result_rows, run_name, num_episodes, output_path):
             previous_split = row["split"]
         category_label = escape(row["category"]) + ("*" if row["split"] == "heldout" else "")
         metric_cells = []
-        for metric_name in TABLE_METRICS:
+        for metric_name in table_metrics:
             value = row[metric_name]
             digits = 3 if metric_name in ("violation_magnitude", "intervention_magnitude") else 2
             metric_cells.append("--" if np.isnan(value) else f"{value:.{digits}f}")
@@ -794,7 +889,7 @@ def metric_values(per_seed_rows, category_name, filter_state, metric_name):
     Returns:
         np.ndarray, shape (num_seeds,). The values (NaN where the metric is undefined).
     """
-    return np.array([row[metric_name] for rows in per_seed_rows for row in rows
+    return np.array([row.get(metric_name, np.nan) for rows in per_seed_rows for row in rows
                      if row["category"] == category_name and row["filter"] == filter_state], dtype=float)
 
 
@@ -821,7 +916,8 @@ def std_of(values):
 def plot_protocol_comparison(results, space_dim, results_dir):
     """Bars per category comparing the two policies (rows: filter off / on).
 
-    Panels: safe success, collision rate, CBF violation rate. Error bars are the std over seeds.
+    Panels: safe success, collision rate, timeout rate, CBF violation rate. Error bars are 95%
+    bootstrap intervals over seeds.
     Gray background marks categories that neither policy was trained on.
 
     Args:
@@ -841,18 +937,19 @@ def plot_protocol_comparison(results, space_dim, results_dir):
     colors = {"sparse_only": "tab:orange", "curriculum": "tab:blue"}
     metric_panels = [("safe_success", "Safe success rate (higher is better)"),
                      ("collision_rate", "Collision rate (lower is better)"),
+                     ("timeout_rate", "Timeout rate (lower is better)"),
                      ("violation_rate", "CBF violation rate (lower is better)")]
-    figure, axes = plt.subplots(2, 3, figsize=(18, 8), squeeze=False)
+    figure, axes = plt.subplots(2, 4, figsize=(24, 8), squeeze=False)
     for row_index, filter_state in enumerate(("off", "on")):
         for column_index, (metric_name, metric_title) in enumerate(metric_panels):
             axis = axes[row_index, column_index]
             for policy_index, policy_name in enumerate(policy_names):
-                means = [mean_of(metric_values(results[policy_name], name, filter_state, metric_name))
-                         for name in category_names]
-                stds = [std_of(metric_values(results[policy_name], name, filter_state, metric_name))
+                bars = [ci_error_bar(metric_values(results[policy_name], name, filter_state, metric_name))
                         for name in category_names]
+                means = [bar[0] for bar in bars]
+                error_lengths = np.array([bar[1] for bar in bars]).T
                 offset = (policy_index - (len(policy_names) - 1) / 2) * bar_width
-                axis.bar(positions + offset, means, bar_width, yerr=stds, capsize=2,
+                axis.bar(positions + offset, means, bar_width, yerr=error_lengths, capsize=2,
                          color=colors[policy_name], edgecolor="black",
                          label=METHOD_LABELS.get(policy_name, policy_name))
             for category_position, category_name in enumerate(category_names):
@@ -864,7 +961,7 @@ def plot_protocol_comparison(results, space_dim, results_dir):
             axis.set_ylim(0, 1.05)
             axis.grid(axis="y", alpha=0.3)
     axes[0, 0].legend(fontsize=8, loc="upper right")
-    figure.suptitle(f"Sparse-only vs. curriculum training ({space_dim}D, mean +- std over seeds; "
+    figure.suptitle(f"Sparse-only vs. curriculum training ({space_dim}D, mean and 95% bootstrap CI over seeds; "
                     f"gray = never trained on by either policy)", y=1.0)
     figure.tight_layout()
     return save_figure(figure, results_dir, "protocol_comparison.png")
@@ -902,6 +999,10 @@ def make_all_plots(runs_dir, space_dim, results_dir, method_names=None):
     summary_path = write_summary_csv(runs_by_method, space_dim, results_dir)
     saved_paths.append(summary_path)
     print("saved", summary_path)
+    from src.report import write_comparison_report   # imported here: report.py imports this module
+    for report_path in write_comparison_report(runs_by_method, space_dim, results_dir):
+        saved_paths.append(report_path)
+        print("saved", report_path)
     return saved_paths
 
 

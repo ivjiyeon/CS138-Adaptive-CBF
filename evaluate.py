@@ -18,7 +18,7 @@ import numpy as np
 import torch
 
 from src.agent import PPOAgent
-from src.config import ALL_CATEGORIES, TRAIN_CATEGORIES, EnvConfig
+from src.config import ALL_CATEGORIES, TRAIN_CATEGORIES, env_config_from_checkpoint
 from src.env import CBFNavEnv
 from src.paths import derive_run_name, results_directory_for
 from src.plotting import plot_evaluation, read_final_evaluation_csv, write_latex_table
@@ -46,19 +46,26 @@ def run_episodes(agent, env, category_index, num_episodes, apply_filter, base_se
             violation_magnitude: mean violation magnitude per step (Eq. 8),
             intervention_magnitude: mean squared raw-vs-safe action difference per step (Eq. 9),
             collision_rate: fraction of episodes ending in a collision,
+            timeout_rate: fraction of episodes cut by the time limit (neither goal nor collision;
+                e.g. the robot froze in front of an obstacle). collision + goal + timeout = 1,
             goal_rate: fraction of episodes reaching the goal (safe or not),
             safe_success: fraction reaching the goal with no collision and no CBF-set violation,
-            path_efficiency: mean (start-goal distance / travelled distance) over successful
-                episodes (NaN if none succeeded); a proxy for the shortest-feasible-path ratio,
+            path_efficiency: mean of min(1, (start-goal distance - goal_radius) / travelled
+                distance) over episodes that reached the goal without collision (NaN if none).
+                Conditional on success, so read it together with the success rate,
+            spl: success weighted by path length, averaged over ALL episodes (safe_success *
+                path efficiency, 0 for failures). Not biased toward methods that only solve
+                the easy layouts,
             episode_return: mean undiscounted episode return under the training reward,
             value_loss: evaluation loss of the critic, the mean squared error between its
                 value estimates and the discounted returns actually obtained,
             cbf_penalty: mean per-step CBF penalty -cbf_reward (>= 0; lower is safer).    """
     previous_filter_setting, env.apply_filter = env.apply_filter, apply_filter
     total_steps = violating_steps = 0
-    collisions = goal_reaches = safe_successes = 0
+    collisions = goal_reaches = safe_successes = timeouts = 0
     violation_magnitude_sum = intervention_magnitude_sum = 0.0
     path_efficiencies = []
+    spl_values = []
     episode_returns = []
     squared_value_errors = []
     cbf_penalty_sum = 0.0
@@ -90,8 +97,10 @@ def run_episodes(agent, env, category_index, num_episodes, apply_filter, base_se
         collisions += info["collided"]
         goal_reaches += info["reached_goal"]
         safe_successes += info["safe_success"]
+        timeouts += info["timed_out"]
         if info["reached_goal"] and not info["collided"]:
             path_efficiencies.append(info["path_efficiency"])
+        spl_values.append(info["path_efficiency"] if info["safe_success"] else 0.0)
 
     env.apply_filter = previous_filter_setting
     return {
@@ -99,9 +108,11 @@ def run_episodes(agent, env, category_index, num_episodes, apply_filter, base_se
         "violation_magnitude": violation_magnitude_sum / total_steps,
         "intervention_magnitude": intervention_magnitude_sum / total_steps,
         "collision_rate": collisions / num_episodes,
+        "timeout_rate": timeouts / num_episodes,
         "goal_rate": goal_reaches / num_episodes,
         "safe_success": safe_successes / num_episodes,
         "path_efficiency": float(np.mean(path_efficiencies)) if path_efficiencies else float("nan"),
+        "spl": float(np.mean(spl_values)),
         "episode_return": float(np.mean(episode_returns)),
         "value_loss": float(np.mean(squared_value_errors)),
         "cbf_penalty": cbf_penalty_sum / total_steps,
@@ -143,8 +154,8 @@ def evaluate_all_categories(agent, env, num_episodes, trained_names, verbose=Fal
             len(category.name) + (0 if category.name in trained_names else len(" (not trained on)"))
             for category in ALL_CATEGORIES
         )
-        print(f"{'category':{category_label_width}s} {'filter':6s} {'collis':>7s} {'goal':>6s} {'safe':>6s} "
-              f"{'viol_rt':>8s} {'viol_mag':>9s} {'interv':>7s} {'pathEff':>8s}")
+        print(f"{'category':{category_label_width}s} {'filter':6s} {'safe':>6s} {'collis':>7s} {'tmout':>6s} "
+              f"{'goal':>6s} {'viol_rt':>8s} {'viol_mag':>9s} {'interv':>7s} {'pathEff':>8s} {'SPL':>6s}")
     for category_index, category in enumerate(ALL_CATEGORIES):
         is_seen = category.name in trained_names
         for filter_enabled in (False, True):
@@ -156,10 +167,11 @@ def evaluate_all_categories(agent, env, num_episodes, trained_names, verbose=Fal
             if verbose:
                 label = category.name + ("" if is_seen else " (not trained on)")
                 print(f"{label:{category_label_width}s} {'on' if filter_enabled else 'off':6s} "
-                      f"{result['collision_rate']:7.2f} {result['goal_rate']:6.2f} "
-                      f"{result['safe_success']:6.2f} {result['violation_rate']:8.3f} "
+                      f"{result['safe_success']:6.2f} {result['collision_rate']:7.2f} "
+                      f"{result['timeout_rate']:6.2f} {result['goal_rate']:6.2f} "
+                      f"{result['violation_rate']:8.3f} "
                       f"{result['violation_magnitude']:9.3f} {result['intervention_magnitude']:7.3f} "
-                      f"{result['path_efficiency']:8.2f}")
+                      f"{result['path_efficiency']:8.2f} {result['spl']:6.2f}")
     return result_rows
 
 
@@ -198,7 +210,9 @@ def main():
     """
     parser = argparse.ArgumentParser()
     parser.add_argument("--checkpoint", required=True, help="path to model.pt saved by train.py")
-    parser.add_argument("--episodes", type=int, default=50)
+    parser.add_argument("--episodes", type=int, default=200,
+                        help="episodes per category and filter setting (200+ keeps the per-seed "
+                             "standard error of a rate below ~0.035)")
     parser.add_argument("--output_csv", default=None, help="optional path to save the table as CSV")
     parser.add_argument("--results_dir", default=None,
                         help="folder for the figure and .tex table (default: mirror of the checkpoint "
@@ -210,7 +224,7 @@ def main():
 
     # The checkpoint stores the EnvConfig so the same environment can be rebuilt here.
     checkpoint = torch.load(arguments.checkpoint, weights_only=False)
-    env = CBFNavEnv(EnvConfig(**checkpoint["env_config"]))
+    env = CBFNavEnv(env_config_from_checkpoint(checkpoint["env_config"]))
     agent, _env_config = PPOAgent.load(arguments.checkpoint, env.observation_space.shape[0],
                                        env.action_space.shape[0])
 

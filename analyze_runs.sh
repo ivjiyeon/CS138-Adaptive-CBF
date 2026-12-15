@@ -17,10 +17,11 @@
 #   policy_<run>_safety_timeseries.png   clearance / CBF margin / filter intervention over time
 # and for every dim<N> folder (once, in the mirrored dim<N> folder):
 #   runs/experiments/...  comparison plots: learning curves, losses, generalization, filter gap, ...
+#                         plus comparison_report.md (filter off/on side by side, paired bootstrap CIs)
 #   runs/protocol/...     the protocol report (Markdown + CSV), comparison figure and the same plots
 #
 # Options:
-#   --episodes N           evaluation episodes per category (default 50)
+#   --episodes N           evaluation episodes per category (default 200)
 #   --seed N               layout seed of the trajectory figures (default 0)
 #   --categories "a b c"   categories drawn in the trajectory figure (default "dense dense_noisy heldout_dense")
 #   --force-eval           run the evaluation episodes again even if final_evaluation.csv exists
@@ -35,7 +36,7 @@
 set -u
 
 PYTHON="${PYTHON:-python}"
-EPISODES=50
+EPISODES=200
 SEED=0
 CATEGORIES="dense dense_noisy heldout_dense"
 FORCE_EVAL=0

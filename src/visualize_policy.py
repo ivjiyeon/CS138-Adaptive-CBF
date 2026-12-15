@@ -21,7 +21,7 @@ import os
 import numpy as np
 
 from src.agent import PPOAgent
-from src.config import EnvConfig
+from src.config import env_config_from_checkpoint
 from src.env import CBFNavEnv
 from src.paths import derive_run_name, results_directory_for
 from src.visualize_env import (describe_outcome, draw_environment, resolve_category_index,
@@ -40,7 +40,7 @@ def load_trained_policy(checkpoint_path):
     """
     import torch
     checkpoint = torch.load(checkpoint_path, weights_only=False)
-    env = CBFNavEnv(EnvConfig(**checkpoint["env_config"]))
+    env = CBFNavEnv(env_config_from_checkpoint(checkpoint["env_config"]))
     agent, _env_config = PPOAgent.load(checkpoint_path, env.observation_space.shape[0],
                                        env.action_space.shape[0])
     return agent, env

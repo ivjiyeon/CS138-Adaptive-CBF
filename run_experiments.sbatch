@@ -1,11 +1,14 @@
 #!/bin/bash
-# SLURM job array: 5 methods x 3 seeds = 15 independent training runs.
+# SLURM job array: 5 methods x 10 seeds = 50 independent training runs.
+# The two mix-matched controls (need the finished cbf_adaptive runs) are in run_controls.sbatch;
+# submit_all.sh submits both with the right dependency.
 #
 # Submit (from the project root):
 #   mkdir -p logs runs
 #   sbatch run_experiments.sbatch                          # 2D
 #   sbatch --export=ALL,SPACE_DIM=3 run_experiments.sbatch # 3D
 #   sbatch --array=0-4 run_experiments.sbatch              # seed 0 only
+#   bash submit_all.sh                                     # this + run_controls.sbatch (dependency)
 #
 # Outputs go to runs/experiments/dim<D>/<method>/seed<N>/. When the jobs have finished, create all
 # evaluation figures, trajectory visualizations and comparison plots (in results/experiments/...) with:
@@ -15,7 +18,7 @@
 # TODO: edit the partition / account lines and the environment setup block for your cluster.
 
 #SBATCH --job-name=cbfrl
-#SBATCH --array=0-14
+#SBATCH --array=0-49
 #SBATCH --partition=gpu
 #SBATCH --gres=gpu:1
 #SBATCH --constraint="h200|h100|a100"
@@ -41,9 +44,10 @@ source .venv/bin/activate
 
 # ---------------------------------------------------------------- experiment settings
 SPACE_DIM="${SPACE_DIM:-2}"            # 2 or 3 (override with --export=ALL,SPACE_DIM=3)
-TOTAL_STEPS="${TOTAL_STEPS:-1000000}"  # environment steps per run
+TOTAL_STEPS="${TOTAL_STEPS:-2500000}"  # environment steps per run (2-3M; 1M was too short)
 EVAL_EVERY="${EVAL_EVERY:-10}"         # PPO updates between evaluations
-EVAL_EPISODES="${EVAL_EPISODES:-10}"   # episodes per category per evaluation
+EVAL_EPISODES="${EVAL_EPISODES:-10}"   # episodes per category per log-evaluation (learning curves)
+FINAL_EPISODES="${FINAL_EPISODES:-200}" # episodes per category and filter setting in the final evaluation
 
 NUM_METHODS=5
 METHOD_INDEX=$(( SLURM_ARRAY_TASK_ID % NUM_METHODS ))
@@ -76,7 +80,7 @@ python train.py ${METHOD_FLAGS} \
 # Final per-category table (filter on/off, seen and held-out) saved next to the model.
 # final_evaluation.csv is read by the comparison plots. Figures, LaTeX tables and trajectory
 # visualizations are created afterwards by analyze_runs.sh (in results/experiments/...).
-python evaluate.py --checkpoint "${OUTPUT_DIR}/model.pt" --episodes 50 \
+python evaluate.py --checkpoint "${OUTPUT_DIR}/model.pt" --episodes "${FINAL_EPISODES}" \
     --output_csv "${OUTPUT_DIR}/final_evaluation.csv" \
     --skip_figures \
     > "${OUTPUT_DIR}/final_evaluation.txt"
