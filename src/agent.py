@@ -375,6 +375,29 @@ class PPOAgent:
                     "env_config": env_config,
                     "metadata": metadata or {}}, path)
 
+    def initialize_from_checkpoint(self, checkpoint_path, normalizer_count_cap=100_000):
+        """Warm start: copy the network weights and observation statistics of a trained agent.
+
+        The optimizer state is NOT copied (a fresh Adam is used for the new training stage). The
+        normalizer's sample count is capped so that the statistics of the new, different
+        environments are absorbed within a few dozen updates instead of being swamped by the
+        millions of samples of the previous stage.
+
+        Args:
+            checkpoint_path: str. model.pt written by save() with the same observation/action sizes.
+            normalizer_count_cap: float. Upper bound of the normalizer's count after loading.
+
+        Returns:
+            None. Weights and normalizer are updated in place; the observation mask is left unchanged
+            (set it afterwards with set_observation_mask).
+        """
+        checkpoint = torch.load(checkpoint_path, weights_only=False)
+        self.actor_critic.load_state_dict(checkpoint["actor_critic"])
+        mean, variance, count = checkpoint["normalizer"]
+        self.observation_normalizer.mean = np.asarray(mean).copy()
+        self.observation_normalizer.variance = np.asarray(variance).copy()
+        self.observation_normalizer.count = min(float(count), float(normalizer_count_cap))
+
     @classmethod
     def load(cls, path, observation_dim, action_dim):
         """Load an agent saved with save().

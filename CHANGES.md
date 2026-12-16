@@ -22,9 +22,11 @@ Everything below was found by analysing the earlier runs (`runs/`, 3 seeds, 1M s
   (was 24 updates per run from 10-episode evaluations). Old behaviour: easy categories got 8% of the
   training, in 3D `narrow` got 82%.
 * **Fixed schedule** no longer starves hard categories (old mix 46/26/16/9/4 % -> 30/22/17/14/17 %).
-* New `static` mode = matched control (same category mix, no adaptivity).
-* **Protocol stage 3 is now the adaptive curriculum** (`--stage3_curriculum adaptive`, default). Pass
-  `fixed` to get the old hand-designed schedule.
+* **Protocol is now two stages**: (1) train on `sparse` only, (2) continue that policy (warm start from the
+  stage-1 checkpoint of the same seed: weights + observation statistics, fresh optimizer, normalizer count capped
+  at 100k, observation mask recomputed so all obstacle slots become visible) with the adaptive curriculum
+  (`--stage2_curriculum`, `--stage1_steps`, `--stage2_steps`; new `train.py --init_checkpoint`). The experiments
+  (`run_experiments.sbatch`) still train every method from scratch.
 
 ## 3. Why curriculum + filter showed higher collision / CBF-violation rates in `protocol_comparison.png`
 
@@ -69,14 +71,40 @@ categories):
 
 Raising the CBF reward weight only makes the policy freeze (80-90% timeouts); the imitation loss reduces
 violations and collisions without freezing, at the cost of more timeouts when the filter is on. This is a
-single short run: confirm with the 5-10 seed experiments (`cbf_adaptive` vs `cbf_adaptive_noimit`).
+single short run: confirm with several seeds (`--filter_imitation_coef 0` vs the default 0.5 on `cbf_adaptive`).
 
-## 4. Training / experiment design
+## 4. Why the CBF violation rate is always higher with the filter ON (experiments/)
+
+Verified on the old runs: it is higher in 100% of the 2D rows (every method, seed, category; roughly 2x:
+mean 0.19 -> 0.41 for RL, 0.15 -> 0.35 for CBF) and in 3D except for trivial `sparse` categories where both are ~0.
+Definition: the rate is the fraction of steps whose **raw** action has CBF margin `grad(h).u_raw + alpha*h < 0`, in
+both settings. For one checkpoint the two settings differ only in which action is executed, i.e. which states are
+visited. Step-level replay of the same layouts (3 methods x 3 seeds x 4 categories, `diagnose_filter_violation.py`):
+
+* **Same states, same rate at the start:** first 20 steps 0.132 (off) vs 0.129 (on). The gap appears only after the
+  trajectories diverge: steps >= 60 are 0.082 (off) vs 0.388 (on).
+* **Filter ON rides the safe-set boundary.** When the constraint is active the filter enforces
+  `dh/dt = -alpha*h`, so h decays toward 0 and the robot slides along the obstacle at the d_min margin: 13% of ON
+  steps have 0 <= h < 0.05 (OFF: 1.1%). There the raw goal-directed action violates the condition 97.5% of the time.
+* **Filter OFF removes the exposure:** a robot that gets close collides and the episode ends, or it steers away and
+  stays far (60% of OFF steps have h > 1, where violations are ~0). With the filter ON it survives and keeps pushing
+  against the obstacle (long timeouts stuck near obstacles add many violating steps).
+* **Decomposition** (0.148 OFF -> 0.346 ON): ~0.141 comes from the state distribution (ON states, OFF rates),
+  ~0.025 from higher rates at equal distance (within-bin), the rest is interaction. So ~70% of the gap is *where* the
+  robot is, not a different behaviour at the same place.
+
+Interpretation: it is not evidence that the filter is unsafe (filter-on collisions are ~0). It measures how often the
+policy asks the filter for a correction, i.e. filter-dependence; it is not comparable between filter off and on.
+Compare methods within one setting; use `violation_rate_near` / `near_obstacle_share` when outcome mixes differ.
+
+## 5. Training / experiment design
 `entropy_coef` 0 -> 0.005, `target_kl` early stop, linear LR annealing, 2D default 2M steps, 5 seeds (10 for
-final), 200 evaluation episodes, bootstrap CIs in `analyze_results.py`, new controls: `cbf_static`,
-`cbf_filter_only`, `cbf_reward_only`, `cbf_adaptive_noimit`. Tests: `python -m unittest discover tests`.
+final), 200 evaluation episodes, bootstrap CIs in `analyze_results.py`. Experiment methods were reduced to four:
+`rl`, `cbf`, `cbf_adaptive`, `cbf_adaptive_pref` (adaptive safety is the project's namesake). The fixed-curriculum
+run and the static/ablation controls were dropped; `--curriculum fixed` and `--filter_imitation_coef 0` remain
+available in `train.py` for one-off runs. Tests: `python -m unittest discover tests`.
 
-## 5. Not validated
+## 6. Not validated
 The code was smoke-tested and unit-tested, and the four variants of section 3 were trained for 307k steps
 (1 seed). The full 1-2M-step, multi-seed experiments have NOT been re-run; the defaults (floor 0.10, beta 1,
 imitation 0.5, stall penalty 0.02, 3D obstacle scale 3) are reasoned choices to be validated with them.

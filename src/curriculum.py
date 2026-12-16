@@ -5,9 +5,6 @@ Modes:
   fixed    - hand-designed schedule: categories unlock easy -> hard; the newest one is sampled more.
   adaptive - softmax over safety-based difficulty + learning progress, with a hard probability floor
              per category and smoothing over time (see Curriculum.update).
-  static   - a constant, user-given sampling distribution. Use it as the matched control of an
-             adaptive run: if a static mix equal to the adaptive average performs the same, the
-             adaptivity itself adds nothing and only the category mix matters.
 
 Why the adaptive mode differs from the first version (see the analysis of results/):
   * scores were normalised by the maximum over categories, so one category always scored 1 even if
@@ -81,11 +78,11 @@ class Curriculum:
     def __init__(self, num_categories, mode="adaptive", metric_weights=(1.0, 0.5, 0.5),
                  metric_scales=(1.0, 0.1, 0.2), progress_weight=1.0, softmax_beta=1.0,
                  min_probability_per_category=0.10, probability_smoothing=0.5,
-                 success_smoothing=0.3, uniform_exploration=None, static_probabilities=None,
+                 success_smoothing=0.3, uniform_exploration=None,
                  fixed_unlock_fraction=0.6, fixed_newest_weight=2.0, seed=0):
         """Args:
             num_categories: int. Number of trainable categories N (held-out ones excluded).
-            mode: "uniform", "fixed", "adaptive" or "static".
+            mode: "uniform", "fixed" or "adaptive".
             metric_weights: (w_rate, w_magnitude, w_intervention) weights of the three safety
                 metrics in the difficulty score (Eq. 10).
             metric_scales: reference values that divide the three metrics before clipping to [0, 1].
@@ -100,14 +97,13 @@ class Curriculum:
                 to measure learning progress.
             uniform_exploration: float or None. Legacy option; if given it overrides the floor with
                 uniform_exploration / N.
-            static_probabilities: sequence of N probabilities for mode "static".
             fixed_unlock_fraction: float in (0, 1]. In "fixed" mode all categories are unlocked
                 once this fraction of training is done (stages are equally long before that).
             fixed_newest_weight: float >= 1. In "fixed" mode the newest unlocked category is sampled
                 with this relative weight (older ones have weight 1), so hard categories are not starved.
             seed: int. Seed of the sampling random generator.
         """
-        assert mode in ("uniform", "fixed", "adaptive", "static")
+        assert mode in ("uniform", "fixed", "adaptive")
         self.num_categories = num_categories
         self.mode = mode
         self.metric_weights = np.asarray(metric_weights, dtype=float)
@@ -126,10 +122,6 @@ class Curriculum:
         self.learning_progress = np.zeros(num_categories)
         self.success_ema = np.full(num_categories, np.nan)
         self.sampling_probabilities = np.full(num_categories, 1.0 / num_categories)
-        if mode == "static":
-            probabilities = np.asarray(static_probabilities, dtype=float)
-            assert probabilities.shape == (num_categories,), "static_probabilities needs one value per category"
-            self.sampling_probabilities = probabilities / probabilities.sum()
 
     def update(self, category_metrics):
         """Recompute difficulty scores and sampling probabilities. Only active in "adaptive" mode.

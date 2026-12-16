@@ -6,9 +6,6 @@ Examples (the three settings in the proposal plus baselines):
   python train.py --safety cbf  --curriculum fixed    --out runs/cbf_fixed
   python train.py --safety cbf  --curriculum adaptive --out runs/cbf_adaptive
   python train.py --safety cbf  --curriculum adaptive --adaptive_safety --out runs/cbf_adaptive_pref
-  python train.py --safety cbf  --curriculum static --static_probabilities 0.1 0.1 0.25 0.25 0.3 --out runs/cbf_static
-                                                            # matched control: fixed mix, no adaptivity
-  python train.py --safety cbf_reward_only ...              # ablation: CBF reward but no filter in training
   python train.py --space_dim 3 ...                         # 3D spheres
   python train.py --train_categories sparse --curriculum uniform --out runs/sparse_only
                                                             # train ONLY on the sparse category
@@ -55,13 +52,9 @@ def build_argument_parser():
     """
     parser = argparse.ArgumentParser()
     parser.add_argument("--space_dim", type=int, default=2, choices=[2, 3])
-    parser.add_argument("--safety", default="cbf", choices=["none", "cbf", "cbf_reward_only"],
-                        help="'cbf' = CBF filter during training + CBF reward; 'none' = plain RL; "
-                             "'cbf_reward_only' = CBF reward without the filter (ablation)")
-    parser.add_argument("--curriculum", default="adaptive",
-                        choices=["uniform", "fixed", "adaptive", "static"])
-    parser.add_argument("--static_probabilities", type=float, nargs="+", default=None,
-                        help="sampling probabilities of --curriculum static, one per training category")
+    parser.add_argument("--safety", default="cbf", choices=["none", "cbf"],
+                        help="'cbf' = CBF filter during training + CBF reward; 'none' = plain RL")
+    parser.add_argument("--curriculum", default="adaptive", choices=["uniform", "fixed", "adaptive"])
     parser.add_argument("--train_categories", nargs="+", default=None,
                         help="restrict training to these categories (names from TRAIN_CATEGORIES), "
                              "e.g. '--train_categories sparse'. Default: all training categories. "
@@ -71,6 +64,9 @@ def build_argument_parser():
                         help="policy also outputs a preferred safety margin (Eqs. 12-14)")
     parser.add_argument("--cbf_reward_weight", type=float, default=0.5)
     parser.add_argument("--total_steps", type=int, default=1_000_000)
+    parser.add_argument("--init_checkpoint", default=None,
+                        help="warm start: load network weights and observation statistics from this model.pt "
+                             "(used by run_protocol.py stage 2, which continues the sparse-only policy)")
     parser.add_argument("--rollout_steps", type=int, default=4096)
     parser.add_argument("--eval_every", type=int, default=10, help="evaluate every N PPO updates")
     parser.add_argument("--eval_episodes", type=int, default=10, help="episodes per category per evaluation")
@@ -205,12 +201,11 @@ def train(arguments):
     np.random.seed(arguments.seed)
     torch.manual_seed(arguments.seed)
 
-    use_filter = arguments.safety == "cbf"
-    use_cbf_reward = arguments.safety in ("cbf", "cbf_reward_only")
+    use_cbf = arguments.safety == "cbf"
     env_config = EnvConfig(space_dim=arguments.space_dim,
                            adaptive_safety=arguments.adaptive_safety,
-                           apply_filter=use_filter,
-                           cbf_reward_weight=arguments.cbf_reward_weight if use_cbf_reward else 0.0,
+                           apply_filter=use_cbf,
+                           cbf_reward_weight=arguments.cbf_reward_weight if use_cbf else 0.0,
                            stall_penalty_weight=arguments.stall_penalty_weight,
                            obstacle_count_scale=(arguments.obstacle_count_scale
                                                  if arguments.obstacle_count_scale is not None
@@ -228,7 +223,6 @@ def train(arguments):
                             min_probability_per_category=arguments.min_category_probability,
                             progress_weight=arguments.progress_weight,
                             probability_smoothing=arguments.probability_smoothing,
-                            static_probabilities=arguments.static_probabilities,
                             seed=arguments.seed)
     category_statistics = CategoryStatistics(len(pool_indices))
     latest_category_metrics = [None] * len(pool_indices)  # newest estimate per pool category
@@ -239,6 +233,9 @@ def train(arguments):
         largest_obstacle_count = max(env_config.obstacle_count(ALL_CATEGORIES[index]) for index in pool_indices)
         agent.set_observation_mask(build_observation_mask(
             env_config, min(largest_obstacle_count, env_config.num_observed_obstacles)))
+    if arguments.init_checkpoint:
+        agent.initialize_from_checkpoint(arguments.init_checkpoint)
+        print(f"warm start from {arguments.init_checkpoint}", flush=True)
     discount_gamma = agent.config.discount_gamma
     base_learning_rate = agent.config.learning_rate
 
@@ -348,6 +345,7 @@ def train(arguments):
                metadata={"train_categories": pool_names, "curriculum": arguments.curriculum,
                          "safety": arguments.safety, "seed": arguments.seed,
                          "total_steps": arguments.total_steps,
+                         "init_checkpoint": arguments.init_checkpoint,
                          "observation_mask": agent.observation_mask.tolist()})
     metrics_file.close()
     loss_file.close()

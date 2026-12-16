@@ -31,6 +31,28 @@ class AgentMaskTests(unittest.TestCase):
         np.testing.assert_allclose(action_a, action_b)
 
 
+class WarmStartTests(unittest.TestCase):
+    def test_initialize_from_checkpoint_copies_weights_and_caps_the_count(self):
+        """Stage 2 of the protocol starts from the stage-1 weights and observation statistics."""
+        import os
+        import tempfile
+        source_agent = PPOAgent(observation_dim=6, action_dim=2)
+        source_agent.observation_normalizer.update(np.random.default_rng(0).normal(size=(5000, 6)))
+        with tempfile.TemporaryDirectory() as folder:
+            checkpoint_path = os.path.join(folder, "model.pt")
+            source_agent.save(checkpoint_path)
+            target_agent = PPOAgent(observation_dim=6, action_dim=2)
+            target_agent.initialize_from_checkpoint(checkpoint_path, normalizer_count_cap=1000)
+        observation = np.full(6, 0.3)
+        source_action, _, _ = source_agent.select_action(observation, deterministic=True)
+        target_source_normalizer_count = target_agent.observation_normalizer.count
+        self.assertEqual(target_source_normalizer_count, 1000)
+        np.testing.assert_allclose(target_agent.observation_normalizer.mean, source_agent.observation_normalizer.mean)
+        for source_parameter, target_parameter in zip(source_agent.actor_critic.parameters(),
+                                                      target_agent.actor_critic.parameters()):
+            self.assertTrue(np.allclose(source_parameter.detach().numpy(), target_parameter.detach().numpy()))
+
+
 class EnvironmentTests(unittest.TestCase):
     def test_path_efficiency_never_exceeds_one(self):
         """Straight-line driving to the goal must give an efficiency of at most 1."""

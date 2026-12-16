@@ -23,8 +23,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-METHOD_ORDER = ["rl", "cbf", "cbf_fixed", "cbf_adaptive", "cbf_adaptive_pref",
-                "cbf_static", "cbf_filter_only", "cbf_reward_only", "cbf_adaptive_noimit"]
+METHOD_ORDER = ["rl", "cbf", "cbf_adaptive", "cbf_adaptive_pref", "cbf_fixed"]  # cbf_fixed only if it was run
 CATEGORY_ORDER = ["sparse", "medium", "dense", "narrow", "dense_noisy",
                   "heldout_dense", "heldout_narrow", "heldout_big"]
 TRAIN_CATEGORY_NAMES = CATEGORY_ORDER[:5]
@@ -150,9 +149,9 @@ def run_significance_tests(final_evaluation):
                 ["safe_success"].mean().reset_index())
     present = set(per_seed.method.unique())
     comparisons = [(method, "rl") for method in METHOD_ORDER[1:] if method in present and "rl" in present]
-    comparisons += [(method, "cbf") for method in ("cbf_fixed", "cbf_adaptive", "cbf_adaptive_pref",
-                                                   "cbf_static") if method in present and "cbf" in present]
-    comparisons += [("cbf_adaptive", "cbf_static")] if {"cbf_adaptive", "cbf_static"} <= present else []
+    comparisons += [(method, "cbf") for method in ("cbf_adaptive", "cbf_adaptive_pref", "cbf_fixed")
+                    if method in present and "cbf" in present]
+    comparisons += [("cbf_adaptive_pref", "cbf_adaptive")] if {"cbf_adaptive", "cbf_adaptive_pref"} <= present else []
     random_generator = np.random.default_rng(0)
     rows = []
     for space_dim in (2, 3):

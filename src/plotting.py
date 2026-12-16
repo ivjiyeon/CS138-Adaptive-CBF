@@ -34,20 +34,15 @@ from matplotlib.ticker import FuncFormatter
 from src.config import ALL_CATEGORIES, HELD_OUT_CATEGORIES
 from src.paths import results_directory_for
 
-METHOD_ORDER = ["rl", "cbf", "cbf_fixed", "cbf_adaptive", "cbf_adaptive_pref", "cbf_static",
-                "cbf_filter_only", "cbf_reward_only", "cbf_adaptive_noimit", "sparse_only", "curriculum"]
+METHOD_ORDER = ["rl", "cbf", "cbf_fixed", "cbf_adaptive", "cbf_adaptive_pref", "sparse_only", "curriculum"]
 METHOD_LABELS = {
     "rl": "Standard RL",
     "cbf": "CBF-RL (uniform sampling)",
     "cbf_fixed": "CBF-RL + fixed curriculum",
     "cbf_adaptive": "CBF-RL + adaptive curriculum",
     "cbf_adaptive_pref": "CBF-RL + adaptive curriculum + adaptive safety",
-    "cbf_static": "CBF-RL + static hard-heavy mix (control)",
-    "cbf_filter_only": "CBF filter only (no CBF reward)",
-    "cbf_reward_only": "CBF reward only (no filter)",
-    "cbf_adaptive_noimit": "CBF-RL + adaptive curriculum (no filter-imitation loss)",
-    "sparse_only": "Trained on sparse only",
-    "curriculum": "Trained with adaptive curriculum",
+    "sparse_only": "Stage 1: sparse only",
+    "curriculum": "Stage 2: + adaptive curriculum (continued from stage 1)",
 }
 SUMMARY_METRICS = ("safe_success", "collision_rate", "goal_rate",
                    "violation_rate", "violation_magnitude", "path_efficiency")
@@ -874,8 +869,8 @@ def plot_protocol_comparison(results, space_dim, results_dir):
             axis.set_ylim(0, 1.05)
             axis.grid(axis="y", alpha=0.3)
     axes[0, 0].legend(fontsize=8, loc="upper right")
-    figure.suptitle(f"Sparse-only vs. curriculum training ({space_dim}D, mean +- std over seeds; "
-                    f"gray = never trained on by either policy)", y=1.0)
+    figure.suptitle(f"Stage 1 (sparse only) vs. stage 2 (adaptive curriculum on top) ({space_dim}D, mean +- std "
+                    f"over seeds; gray = held-out categories, never trained on)", y=1.0)
     figure.tight_layout()
     return save_figure(figure, results_dir, "protocol_comparison.png")
 
