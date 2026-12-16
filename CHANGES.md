@@ -1,87 +1,82 @@
-# Changes in this revision
+# Changes after the analysis of `results/`
 
-All old results (`results/experiments/...` and any `runs/` folder) were produced by the previous code
-and are **not comparable** with new runs. Re-run everything (`bash submit_all.sh`, then
-`bash analyze_runs.sh runs/experiments/dim2`). Old checkpoints still load for evaluation:
-`src/config.env_config_from_checkpoint` rebuilds them with the new features switched off.
+Everything below was found by analysing the earlier runs (`runs/`, 3 seeds, 1M steps). Old checkpoints are
+**not comparable** with new ones (new normalizer, reward and default settings): retrain everything.
 
-## Fix first (these change conclusions)
+## 1. Bugs / measurement problems fixed
 
-### 1. Observation normalizer (`src/normalization.py`, `src/env.py`)
-**Bug:** empty obstacle slots are padded with constants. After training on `sparse` (2 obstacles, 5 slots),
-slots 3–5 have zero variance, and the old normalizer divided by `sqrt(var + 1e-8)`. When those slots are
-filled on denser layouts, the normalized inputs explode to about 1e4 and are clipped at ±10.
-Measured with random actions: after normalizing on `sparse`, **55% of `dense` features were clipped**.
-A std floor alone brings this to 11%. Floor plus masked slots gives 0% (max |z| = 3.0).
+| Problem found in `results/` | Fix | Where |
+|---|---|---|
+| Sparse-only policy "collapsed" on `medium`/`dense` (0.83 -> 0.03) because the observation normalizer divided padded obstacle slots 3-5 by sqrt(2e-10+1e-8) (~10,000x gain, inputs saturate at +-10). Masking those slots recovered 0.57 (2D medium) and 0.81 (3D medium) with the OLD checkpoints. | Std floor (`minimum_std=0.1`) in `RunningNormalizer`; `observation_mask="auto"` hides obstacle slots that never varied in the training pool | `src/agent.py`, `train.py` |
+| Path efficiency > 1 in 32% of rows (episode ends `goal_radius` before the goal) | `(start_goal_distance - goal_radius) / path_length`, capped at 1 | `src/env.py` |
+| Timeouts (the dominant failure with the filter on, 31-55% of 2D episodes) were not reported | `timeout_rate` in every evaluation/CSV/plot | `evaluate.py`, `src/plotting.py` |
+| CBF filter freezes the robot ("safe but stuck") | Small anti-stall reward term (`stall_penalty_weight=0.02`) | `src/env.py`, `src/config.py` |
+| 3D was *easier* than 2D at the same obstacle counts | `obstacle_count_scale` (default 3.0 in 3D) | `src/config.py`, `train.py` |
+| Pooled "CBF violation rate" depends on the outcome mix (see section 3) | exposure-aware metrics `violation_rate_near`, `near_obstacle_share`, `episode_violation_rate` | `evaluate.py`, protocol figure |
 
-**Fix:**
-- Each slot now carries a `present` flag (`EnvConfig.observe_slot_mask`, default on).
-- Obstacle features share one set of statistics across slots, computed **only from present slots**. Padded slots become 0 after normalization, and the flag passes through unnormalized.
-- Every divisor is `max(std, 0.1)` (`--std_floor`).
+## 2. Curriculum
 
-### 2. Path efficiency and timeout rate (`src/env.py`, `evaluate.py`)
-**Bug:** the goal counts as reached `goal_radius` (0.4) before its center, but the old efficiency was
-`start_goal_distance / travelled`, so values could exceed 1. On a straight run it gave **1.045**.
+* **Adaptive curriculum rewritten** (`src/curriculum.py`): absolute difficulty scores (no max-normalisation),
+  `softmax_beta` 3 -> 1, hard probability floor of 10% per category (was 4%), learning-progress term,
+  EMA smoothing of probabilities. Updated after **every PPO update** from free training-episode statistics
+  (was 24 updates per run from 10-episode evaluations). Old behaviour: easy categories got 8% of the
+  training, in 3D `narrow` got 82%.
+* **Fixed schedule** no longer starves hard categories (old mix 46/26/16/9/4 % -> 30/22/17/14/17 %).
+* New `static` mode = matched control (same category mix, no adaptivity).
+* **Protocol stage 3 is now the adaptive curriculum** (`--stage3_curriculum adaptive`, default). Pass
+  `fixed` to get the old hand-designed schedule.
 
-**Fix:**
-- Efficiency is now `min(1, (start_goal_distance − goal_radius) / travelled)`, which gives 0.996 on the same run. It is still conditional on success.
-- New `spl` metric: success × efficiency, averaged over all episodes, so it is unbiased.
-- New `timeout_rate` metric (goal + collision + timeout = 1). It is now a headline metric in every table and figure.
+## 3. Why curriculum + filter showed higher collision / CBF-violation rates in `protocol_comparison.png`
 
-### 3. Seeds, episodes, intervals
-- 10 seeds (`run_experiments.sbatch` 0–49, `run_protocol.sbatch` 0–19).
-- 200 final evaluation episodes per category and filter setting.
-- `src/stats.py` replaces "± std over 3 seeds" with a 95% percentile bootstrap CI over seeds. Method differences use a **paired** bootstrap (seed k vs seed k).
-- Learning curves, bar charts, `summary.csv` and the protocol report all use these intervals. `summary.csv` now comes from `final_evaluation.csv` (filter off and on) rather than the 10-episode last log row.
+Episode-level diagnosis of the OLD protocol checkpoints (dim2, 3 seeds, 50 layouts x {dense, narrow,
+heldout_dense}):
 
-## Adaptive curriculum (`src/curriculum.py`, `train.py`)
-1. **Absolute scores, β = 1.** There is no max-normalization, so a 0.01 vs 0.02 violation rate no longer looks like 0.5 vs 1.0.
-2. **Default score `progress_band`:** learning progress `|EMA_fast − EMA_slow|` of safe success (scaled so a 0.1 change = 1, capped at 2), plus a band score that is 1 when success is in [0.3, 0.7] and falls to 0 at 0 and 1. An unlearnable category has neither, so it is not chased. In a synthetic test, the improving categories got 0.26–0.32 and the stuck one stayed at 0.13. `--curriculum_score violation` keeps the old idea, now with absolute values.
-3. **Floor and smoothing:** each category keeps ≥ 10% (`--category_floor`), and the probabilities are an EMA (`--probability_smoothing 0.3`).
-4. **Signal:** by default, the curriculum updates every 2 PPO updates from the training-episode outcomes, at no extra cost. `--curriculum_signal eval` runs a dedicated unfiltered evaluation instead (20 episodes per category, layouts change every time). With the filter on during training, the `train` signal measures filtered safe success; use `eval` if the curriculum should follow the unfiltered policy.
+| filter | policy | collision | goal | timeout | mean steps | violation (all steps) | near-obstacle share | violation (near steps) |
+|---|---|---|---|---|---|---|---|---|
+| off | sparse_only | 0.58 | 0.03 | 0.39 | 152 | 0.144 | 0.32 | 0.43 |
+| off | curriculum  | 0.60 | 0.35 | 0.04 | 64  | 0.227 | 0.33 | 0.63 |
+| on  | sparse_only | 0.01 | 0.05 | 0.93 | 289 | 0.366 | 0.52 | 0.69 |
+| on  | curriculum  | 0.00 | 0.70 | 0.30 | 162 | 0.462 | 0.56 | 0.81 |
 
-## CBF-RL training setup (`train.py`, `src/agent.py`, `src/env.py`)
-1. **Executed-action PPO** (`--update_action executed`, the default): when the filter or escape changes the action, the buffer stores the executed control (in action units) and its log-probability under the behaviour policy. `--update_action raw` gives the old behaviour.
-2. **Anti-stall:**
-   - A `stall_penalty` of 0.05 per step applies while executed speed < 10% of max.
-   - A **nominal escape**: after 10 stalled steps while the filter is acting, a tangential velocity (half of max speed, toward the goal side) is added to the raw action and re-filtered. It stays on until the filter stops acting.
-   - The escape is part of the filter, so it runs in filter-on evaluation, never in filter-off.
-   - Test: a greedy go-to-goal robot facing an obstacle froze for 261 steps and timed out without the escape. With it, the robot reached the goal in 112 steps with no collision.
-3. **PPO settings:**
-   - `entropy_coef 0.005`
-   - `target_kl 0.02`: the update stops when a minibatch KL exceeds 1.5 × target. It uses the `(r − 1) − log r` estimator.
-   - Linear LR annealing (disable with `--no_lr_anneal`)
-   - Default 2.5M steps
-   - `train_losses.csv` logs LR, epochs completed, early stops, filter-active, escape and stall fractions, and the timeout fraction.
+1. **Collision rates are essentially equal** (filter off: 0.58 vs 0.60; filter on: 0.00 for the curriculum,
+   0.01 for sparse_only), so the collision gap is not a real effect of the curriculum.
+2. **The pooled violation rate is a ratio of sums over steps, so it is confounded by the outcome mix.**
+   Sparse-only times out 39% (filter off) / 93% (filter on) of the episodes: 300-step episodes in which it
+   mostly wanders or sits still, which dilutes the rate. The curriculum policy actually drives to the goal
+   (goal rate 0.35 / 0.70), so it spends its steps in clutter. Per outcome the rates are nearly identical
+   (goal episodes: 0.137 vs 0.118 filter off).
+3. **A real residual effect remains**: when near obstacles the curriculum raw action violates the CBF
+   condition more often (0.63 vs 0.43 off, 0.81 vs 0.69 on). The policy was trained *with* the filter active
+   and `-0.5 * min(margin, 0)` is small compared with progress reward, so it learned to push toward the goal
+   and let the filter correct it (filter-dependence; intervention magnitude 0.19-0.22 vs 0.01-0.08).
+4. The sparse-only numbers are also distorted by the normalizer artifact (section 1): it barely moves
+   (goal rate 0.03), so it looks "safe".
 
-## Presenting results (`src/report.py`, `run_controls.sbatch`, `submit_all.sh`)
-- New controls:
-  - `cbf_mix_static` (`--curriculum static --mix_from <adaptive run>`): the adaptive run's overall episode mix.
-  - `cbf_mix_replay` (`--curriculum replay`): its probability schedule over time, with no feedback from the policy.
-  - Both need `episodes_*` / `sampling_prob_*` columns, which `train.py` now logs per update.
-- `comparison_report.md` and `comparison_long.csv`, written by `python -m src.plotting` / `analyze_runs.sh`:
-  - Headline tables with **seen off | seen on | heldout off | heldout on** side by side.
-  - Paired differences of `cbf_adaptive` (and `_pref`) against `rl`, `cbf`, `cbf_fixed` and both mix controls; `*` marks differences whose CI excludes 0.
-  - Per-category tables.
-- Figures add timeout-rate panels; the per-run evaluation figure adds timeout and SPL.
+**Fix:** (a) report exposure-normalised metrics (new panels in `protocol_comparison.png`); (b) give the policy
+the filter's correction as supervision: auxiliary loss pulling the policy mean toward the executed
+(filtered) action, `--filter_imitation_coef` (default 0.5; the CBF-RL paper's "direct corrective
+supervision"). Short test (adaptive curriculum, 1 seed, 307k steps, 40 episodes/category, hard + held-out
+categories):
 
-## Not verified here
-Python packages could not be installed in the environment where these changes were made, so there was no
-torch or gymnasium. The environment, normalizer, curriculum, statistics, training loop (with a stand-in
-agent), evaluation, plotting, report and protocol code were all run and tested. The PPO update in
-`src/agent.py` (KL early stop, LR annealing, checkpoint format) was checked by reading only. Do one short
-run first, e.g. `python train.py --total_steps 50000 --out runs/smoke`.
+| variant | filter | safe success | collision | timeout | violation near obstacles | intervention |
+|---|---|---|---|---|---|---|
+| baseline          | off | 0.18 | 0.63 | 0.08 | 0.55 | 0.060 |
+| + imitation 0.5   | off | 0.24 | 0.39 | 0.31 | 0.31 | 0.012 |
+| + CBF reward x4   | off | 0.12 | 0.08 | 0.81 | 0.14 | 0.004 |
+| baseline          | on  | 0.33 | 0.00 | 0.51 | 0.84 | 0.222 |
+| + imitation 0.5   | on  | 0.27 | 0.00 | 0.65 | 0.52 | 0.014 |
+| + CBF reward x4   | on  | 0.12 | 0.00 | 0.88 | 0.22 | 0.013 |
 
-## Q: the `1(active)` term in the CBF-RL paper's rewards
-In Table II of CBF-RL (Yang et al.), `r_progress`, `r_alive` and `r_cbf` are multiplied by `1(active)`.
-The paper's text doesn't define it in the parts I could read. The natural reading is "this agent's episode
-is still running": the paper trains batched environments, and agents that already reached the goal or
-collided keep stepping until reset, so their progress, alive and CBF rewards must be masked. Here each
-episode terminates on goal or collision and resets immediately, so every reward comes from an active
-episode and the indicator is always 1. Nothing is missing from `task_reward`.
+Raising the CBF reward weight only makes the policy freeze (80-90% timeouts); the imitation loss reduces
+violations and collisions without freezing, at the cost of more timeouts when the filter is on. This is a
+single short run: confirm with the 5-10 seed experiments (`cbf_adaptive` vs `cbf_adaptive_noimit`).
 
-The real differences from that table:
-- **Timeout penalty.** The paper uses `r_timeout = −10` and this code had none. It is now available as `--timeout_penalty` (default 0, because the time limit is not observed and truncation is bootstrapped).
-- **No wall-collision penalty.** The robot is clipped at the world boundary instead.
-- **Opposite alive term.** The paper lists `+0.01 · 1(active)`; this code uses `−0.01` per step.
-- **Different weights.** The paper uses progress 20 (normalized by `v_max Δt`) and CBF reward weight 100, against 10 (unnormalized) and 0.5 here.
+## 4. Training / experiment design
+`entropy_coef` 0 -> 0.005, `target_kl` early stop, linear LR annealing, 2D default 2M steps, 5 seeds (10 for
+final), 200 evaluation episodes, bootstrap CIs in `analyze_results.py`, new controls: `cbf_static`,
+`cbf_filter_only`, `cbf_reward_only`, `cbf_adaptive_noimit`. Tests: `python -m unittest discover tests`.
+
+## 5. Not validated
+The code was smoke-tested and unit-tested, and the four variants of section 3 were trained for 307k steps
+(1 seed). The full 1-2M-step, multi-seed experiments have NOT been re-run; the defaults (floor 0.10, beta 1,
+imitation 0.5, stall penalty 0.02, 3D obstacle scale 3) are reasoned choices to be validated with them.

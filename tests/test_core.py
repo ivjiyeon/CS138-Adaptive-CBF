@@ -1,0 +1,85 @@
+"""Regression tests for the fixes made after the analysis of results/ (run: python -m unittest discover tests)."""
+import unittest
+
+import numpy as np
+
+from src.agent import PPOAgent, RunningNormalizer
+from src.config import ALL_CATEGORIES, EnvConfig
+from src.curriculum import Curriculum
+from src.env import CBFNavEnv
+
+
+class NormalizerTests(unittest.TestCase):
+    def test_constant_padded_slots_are_not_amplified(self):
+        """A feature that was constant in training must not explode when it starts to vary."""
+        normalizer = RunningNormalizer(observation_dim=3)
+        constant_batch = np.zeros((1000, 3))
+        normalizer.update(constant_batch)
+        normalized = normalizer(np.array([0.3, 0.3, 0.3]))
+        self.assertTrue(np.all(np.abs(normalized) <= 3.5), normalized)   # was clipped to +-10 before the fix
+
+
+class AgentMaskTests(unittest.TestCase):
+    def test_masked_entries_do_not_change_the_action(self):
+        """Hidden observation entries must have no influence on the policy output."""
+        agent = PPOAgent(observation_dim=6, action_dim=2)
+        agent.set_observation_mask([1, 1, 1, 1, 0, 0])
+        base_observation = np.array([0.1, 0.2, 0.3, 0.4, 0.0, 0.0])
+        changed_observation = np.array([0.1, 0.2, 0.3, 0.4, 5.0, -7.0])
+        action_a, _, _ = agent.select_action(base_observation, deterministic=True)
+        action_b, _, _ = agent.select_action(changed_observation, deterministic=True)
+        np.testing.assert_allclose(action_a, action_b)
+
+
+class EnvironmentTests(unittest.TestCase):
+    def test_path_efficiency_never_exceeds_one(self):
+        """Straight-line driving to the goal must give an efficiency of at most 1."""
+        env = CBFNavEnv(EnvConfig(apply_filter=False), ALL_CATEGORIES)
+        observation, _ = env.reset(seed=3, options={"category": 0})
+        for _ in range(300):
+            direction = env.goal_position - env.position
+            action = direction / np.linalg.norm(direction)
+            observation, _, terminated, truncated, info = env.step(action)
+            self.assertLessEqual(info["path_efficiency"], 1.0 + 1e-9)
+            if terminated or truncated:
+                break
+        self.assertEqual(info["executed_action"].shape, env.action_space.shape)
+
+    def test_obstacle_count_scale(self):
+        """obstacle_count_scale multiplies the number of generated obstacles."""
+        env = CBFNavEnv(EnvConfig(obstacle_count_scale=3.0), ALL_CATEGORIES)
+        env.reset(seed=0, options={"category": 0})        # sparse: 2 obstacles -> 6
+        self.assertGreaterEqual(len(env.obstacle_radii), 5)
+
+
+class CurriculumTests(unittest.TestCase):
+    def test_probabilities_sum_to_one_and_respect_the_floor(self):
+        """Adaptive probabilities always sum to 1 and never drop below the floor."""
+        curriculum = Curriculum(5, "adaptive", min_probability_per_category=0.1)
+        hard_everywhere = [dict(violation_rate=0.4, violation_magnitude=0.3, intervention_magnitude=0.5,
+                                safe_success=0.1)] * 4
+        easy_category = [dict(violation_rate=0.0, violation_magnitude=0.0, intervention_magnitude=0.0,
+                              safe_success=1.0)]
+        for _ in range(50):
+            curriculum.update(easy_category + hard_everywhere)
+        self.assertAlmostEqual(curriculum.sampling_probabilities.sum(), 1.0)
+        self.assertGreaterEqual(curriculum.sampling_probabilities.min(), 0.1 - 1e-9)
+
+    def test_all_easy_stays_uniform(self):
+        """With absolute scores, five equally easy categories must not collapse onto one."""
+        curriculum = Curriculum(5, "adaptive")
+        easy = [dict(violation_rate=0.01, violation_magnitude=0.001, intervention_magnitude=0.01,
+                     safe_success=0.95)] * 5
+        for _ in range(20):
+            curriculum.update(easy)
+        np.testing.assert_allclose(curriculum.sampling_probabilities, 0.2, atol=1e-6)
+
+    def test_fixed_schedule_does_not_starve_hard_categories(self):
+        """The new fixed schedule gives the hardest category a sizeable share (the old one gave 4%)."""
+        mix = Curriculum(5, "fixed").fixed_mix_over_training()
+        self.assertGreater(mix[-1], 0.12)
+        self.assertAlmostEqual(mix.sum(), 1.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

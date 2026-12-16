@@ -18,10 +18,12 @@ import numpy as np
 import torch
 
 from src.agent import PPOAgent
-from src.config import ALL_CATEGORIES, TRAIN_CATEGORIES, env_config_from_checkpoint
+from src.config import ALL_CATEGORIES, TRAIN_CATEGORIES, EnvConfig
 from src.env import CBFNavEnv
 from src.paths import derive_run_name, results_directory_for
 from src.plotting import plot_evaluation, read_final_evaluation_csv, write_latex_table
+
+NEAR_OBSTACLE_CLEARANCE = 1.0  # steps with an obstacle surface closer than this count as "near obstacle"
 
 
 def run_episodes(agent, env, category_index, num_episodes, apply_filter, base_seed=10_000):
@@ -42,30 +44,35 @@ def run_episodes(agent, env, category_index, num_episodes, apply_filter, base_se
 
     Returns:
         dict with
-            violation_rate: fraction of steps where the raw action violates a CBF constraint (Eq. 7),
+            violation_rate: fraction of ALL steps where the raw action violates a CBF constraint (Eq. 7).
+                Pooled over steps, so it depends on the outcome mix: long timeouts far from obstacles
+                dilute it, short collision episodes concentrate it. Compare policies with the three
+                exposure-aware metrics below,
+            near_obstacle_share: fraction of steps spent closer than NEAR_OBSTACLE_CLEARANCE to an
+                obstacle surface (how much the policy exposes itself to danger),
+            violation_rate_near: violation rate over those near-obstacle steps only (NaN if never near),
+            episode_violation_rate: mean over episodes of each episode's own violation rate,
             violation_magnitude: mean violation magnitude per step (Eq. 8),
             intervention_magnitude: mean squared raw-vs-safe action difference per step (Eq. 9),
             collision_rate: fraction of episodes ending in a collision,
-            timeout_rate: fraction of episodes cut by the time limit (neither goal nor collision;
-                e.g. the robot froze in front of an obstacle). collision + goal + timeout = 1,
             goal_rate: fraction of episodes reaching the goal (safe or not),
+            timeout_rate: fraction of episodes that neither collided nor reached the goal within the
+                time limit (stuck or dithering; the dominant failure mode when the CBF filter is on),
             safe_success: fraction reaching the goal with no collision and no CBF-set violation,
-            path_efficiency: mean of min(1, (start-goal distance - goal_radius) / travelled
-                distance) over episodes that reached the goal without collision (NaN if none).
-                Conditional on success, so read it together with the success rate,
-            spl: success weighted by path length, averaged over ALL episodes (safe_success *
-                path efficiency, 0 for failures). Not biased toward methods that only solve
-                the easy layouts,
+            path_efficiency: mean over successful episodes of (start-goal distance - goal_radius) /
+                travelled distance, in (0, 1] (NaN if none succeeded). Averaged over successes only,
+                so compare it together with goal_rate,
             episode_return: mean undiscounted episode return under the training reward,
             value_loss: evaluation loss of the critic, the mean squared error between its
                 value estimates and the discounted returns actually obtained,
             cbf_penalty: mean per-step CBF penalty -cbf_reward (>= 0; lower is safer).    """
     previous_filter_setting, env.apply_filter = env.apply_filter, apply_filter
     total_steps = violating_steps = 0
-    collisions = goal_reaches = safe_successes = timeouts = 0
+    collisions = goal_reaches = safe_successes = 0
     violation_magnitude_sum = intervention_magnitude_sum = 0.0
+    near_steps = near_violating_steps = 0
+    episode_violation_rates = []
     path_efficiencies = []
-    spl_values = []
     episode_returns = []
     squared_value_errors = []
     cbf_penalty_sum = 0.0
@@ -76,6 +83,7 @@ def run_episodes(agent, env, category_index, num_episodes, apply_filter, base_se
                                              options={"category": category_index})
         episode_over = False
         episode_rewards, episode_values = [], []
+        episode_steps = episode_violating_steps = 0
         while not episode_over:
             action, _log_prob, value_estimate = agent.select_action(observation, deterministic=True)
             observation, reward, terminated, truncated, info = env.step(action)
@@ -85,6 +93,11 @@ def run_episodes(agent, env, category_index, num_episodes, apply_filter, base_se
             cbf_penalty_sum -= info["cbf_reward"]
             total_steps += 1
             violating_steps += info["cbf_margin"] < 0
+            episode_steps += 1
+            episode_violating_steps += info["cbf_margin"] < 0
+            if info["clearance"] < NEAR_OBSTACLE_CLEARANCE:
+                near_steps += 1
+                near_violating_steps += info["cbf_margin"] < 0
             violation_magnitude_sum += info["violation_magnitude"]
             intervention_magnitude_sum += info["intervention_magnitude"]
         # Discounted return actually obtained from each step (bootstrapped if the time limit cut the
@@ -94,25 +107,26 @@ def run_episodes(agent, env, category_index, num_episodes, apply_filter, base_se
             running_return = step_reward + discount_gamma * running_return
             squared_value_errors.append((step_value - running_return) ** 2)
         episode_returns.append(float(np.sum(episode_rewards)))
+        episode_violation_rates.append(episode_violating_steps / episode_steps)
         collisions += info["collided"]
         goal_reaches += info["reached_goal"]
         safe_successes += info["safe_success"]
-        timeouts += info["timed_out"]
         if info["reached_goal"] and not info["collided"]:
             path_efficiencies.append(info["path_efficiency"])
-        spl_values.append(info["path_efficiency"] if info["safe_success"] else 0.0)
 
     env.apply_filter = previous_filter_setting
     return {
         "violation_rate": violating_steps / total_steps,
+        "near_obstacle_share": near_steps / total_steps,
+        "violation_rate_near": near_violating_steps / near_steps if near_steps else float("nan"),
+        "episode_violation_rate": float(np.mean(episode_violation_rates)),
         "violation_magnitude": violation_magnitude_sum / total_steps,
         "intervention_magnitude": intervention_magnitude_sum / total_steps,
         "collision_rate": collisions / num_episodes,
-        "timeout_rate": timeouts / num_episodes,
         "goal_rate": goal_reaches / num_episodes,
+        "timeout_rate": 1.0 - (goal_reaches + collisions) / num_episodes,
         "safe_success": safe_successes / num_episodes,
         "path_efficiency": float(np.mean(path_efficiencies)) if path_efficiencies else float("nan"),
-        "spl": float(np.mean(spl_values)),
         "episode_return": float(np.mean(episode_returns)),
         "value_loss": float(np.mean(squared_value_errors)),
         "cbf_penalty": cbf_penalty_sum / total_steps,
@@ -154,8 +168,8 @@ def evaluate_all_categories(agent, env, num_episodes, trained_names, verbose=Fal
             len(category.name) + (0 if category.name in trained_names else len(" (not trained on)"))
             for category in ALL_CATEGORIES
         )
-        print(f"{'category':{category_label_width}s} {'filter':6s} {'safe':>6s} {'collis':>7s} {'tmout':>6s} "
-              f"{'goal':>6s} {'viol_rt':>8s} {'viol_mag':>9s} {'interv':>7s} {'pathEff':>8s} {'SPL':>6s}")
+        print(f"{'category':{category_label_width}s} {'filter':6s} {'collis':>7s} {'goal':>6s} {'tmout':>6s} {'safe':>6s} "
+              f"{'viol_rt':>8s} {'viol_mag':>9s} {'interv':>7s} {'pathEff':>8s}")
     for category_index, category in enumerate(ALL_CATEGORIES):
         is_seen = category.name in trained_names
         for filter_enabled in (False, True):
@@ -167,11 +181,10 @@ def evaluate_all_categories(agent, env, num_episodes, trained_names, verbose=Fal
             if verbose:
                 label = category.name + ("" if is_seen else " (not trained on)")
                 print(f"{label:{category_label_width}s} {'on' if filter_enabled else 'off':6s} "
-                      f"{result['safe_success']:6.2f} {result['collision_rate']:7.2f} "
-                      f"{result['timeout_rate']:6.2f} {result['goal_rate']:6.2f} "
-                      f"{result['violation_rate']:8.3f} "
+                      f"{result['collision_rate']:7.2f} {result['goal_rate']:6.2f} "
+                      f"{result['timeout_rate']:6.2f} {result['safe_success']:6.2f} {result['violation_rate']:8.3f} "
                       f"{result['violation_magnitude']:9.3f} {result['intervention_magnitude']:7.3f} "
-                      f"{result['path_efficiency']:8.2f} {result['spl']:6.2f}")
+                      f"{result['path_efficiency']:8.2f}")
     return result_rows
 
 
@@ -211,8 +224,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--checkpoint", required=True, help="path to model.pt saved by train.py")
     parser.add_argument("--episodes", type=int, default=200,
-                        help="episodes per category and filter setting (200+ keeps the per-seed "
-                             "standard error of a rate below ~0.035)")
+                        help="episodes per category and filter setting (200 gives a 95%% interval of about +-0.07 at p=0.5)")
     parser.add_argument("--output_csv", default=None, help="optional path to save the table as CSV")
     parser.add_argument("--results_dir", default=None,
                         help="folder for the figure and .tex table (default: mirror of the checkpoint "
@@ -224,7 +236,7 @@ def main():
 
     # The checkpoint stores the EnvConfig so the same environment can be rebuilt here.
     checkpoint = torch.load(arguments.checkpoint, weights_only=False)
-    env = CBFNavEnv(env_config_from_checkpoint(checkpoint["env_config"]))
+    env = CBFNavEnv(EnvConfig(**checkpoint["env_config"]))
     agent, _env_config = PPOAgent.load(arguments.checkpoint, env.observation_space.shape[0],
                                        env.action_space.shape[0])
 

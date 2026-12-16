@@ -1,8 +1,8 @@
 #!/bin/bash
-# SLURM job array for the sparse-only vs. curriculum protocol: 2 policies x 10 seeds = 20 runs.
+# SLURM job array for the sparse-only vs. curriculum protocol: 2 policies x NUM_SEEDS (default 5) seeds = 10 runs.
 
 #SBATCH --job-name=cbfrl_protocol
-#SBATCH --array=0-19
+#SBATCH --array=0-9
 #SBATCH --partition=gpu
 #SBATCH --gres=gpu:1
 #SBATCH --constraint="h200|h100|a100"
@@ -25,19 +25,20 @@ source .venv/bin/activate
 #   mkdir -p logs runs
 #   sbatch run_protocol.sbatch                                  # 2D
 #   sbatch --export=ALL,SPACE_DIM=3 run_protocol.sbatch         # 3D
-# Outputs go to runs/protocol/dim<D>/<policy>/seed<N>/. When all 20 tasks have finished, create the
+# Outputs go to runs/protocol/dim<D>/<policy>/seed<N>/. When all 6 tasks have finished, create the
 # protocol report, comparison figures, per-run evaluation and trajectory figures (results/protocol/...):
 #   bash analyze_runs.sh runs/protocol/dim2
 
 SPACE_DIM="${SPACE_DIM:-2}"
-TOTAL_STEPS="${TOTAL_STEPS:-2500000}"   # identical for both policies
-NUM_SEEDS=10
+if [ "${SPACE_DIM}" = "2" ]; then DEFAULT_STEPS=2000000; else DEFAULT_STEPS=1000000; fi
+TOTAL_STEPS="${TOTAL_STEPS:-${DEFAULT_STEPS}}"   # identical for both policies
 EVAL_EVERY="${EVAL_EVERY:-10}"
 EVAL_EPISODES="${EVAL_EPISODES:-10}"
 SAFETY="${SAFETY:-cbf}"
-STAGE3_CURRICULUM="${STAGE3_CURRICULUM:-adaptive}"   # adaptive = feedback-driven category sampling
+STAGE3_CURRICULUM="${STAGE3_CURRICULUM:-adaptive}"   # adaptive (default) or fixed = easy-to-hard stages
 
-# task 0-9: sparse_only seeds 0-9, task 10-19: curriculum seeds 0-9
+# task 0-2: sparse_only seeds 0-2, task 3-5: curriculum seeds 0-2
+NUM_SEEDS="${NUM_SEEDS:-5}"
 if [ "${SLURM_ARRAY_TASK_ID}" -lt "${NUM_SEEDS}" ]; then POLICY="sparse_only"; else POLICY="curriculum"; fi
 SEED=$(( SLURM_ARRAY_TASK_ID % NUM_SEEDS ))
 

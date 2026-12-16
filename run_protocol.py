@@ -3,15 +3,16 @@
   Stage 1  Train a policy ONLY on the sparse environment and evaluate it there.
   Stage 2  Take that policy and run it on the dense environment (and all other categories);
            record how it performs.
-  Stage 3  Train a NEW policy with an adaptive curriculum that responds to per-category learning
-           progress and evaluate it on the complex environments; record the results
+  Stage 3  Train a NEW policy with the ADAPTIVE curriculum (default; --stage3_curriculum fixed gives the
+           hand-designed easy-to-hard schedule sparse -> medium -> dense ->
+           narrow -> dense_noisy) and evaluate it on the complex environments; record the results
            and compare them with the stage-1 policy.
 
 Both policies use the same safety mode, number of training steps and PPO settings, so the only
 difference is which environments they were trained on.
 
 Usage:
-    python run_protocol.py --mode all --seeds 10 --total_steps 2500000    # everything, sequentially
+    python run_protocol.py --mode all --seeds 3 --total_steps 1000000     # everything, sequentially
     python run_protocol.py --mode train --policy sparse_only --seed 0     # one job (see run_protocol.sbatch)
     python run_protocol.py --mode train --policy curriculum  --seed 0
     python run_protocol.py --mode report                                  # aggregate finished runs (seeds auto-detected)
@@ -36,8 +37,7 @@ from src.config import ALL_CATEGORIES, TRAIN_CATEGORIES
 from src.env import CBFNavEnv
 from src.paths import results_directory_for
 from src.plotting import (make_all_plots, mean_of, metric_values, plot_protocol_comparison,
-                          read_final_evaluation_csv)
-from src.stats import bootstrap_mean_ci, format_ci, format_difference, paired_bootstrap_difference
+                          read_final_evaluation_csv, std_of)
 from train import build_argument_parser, train
 
 POLICY_NAMES = ("sparse_only", "curriculum")
@@ -46,9 +46,11 @@ STAGE_2_CATEGORY = "dense"
 COMPLEX_CATEGORIES = ("dense", "narrow", "dense_noisy", "heldout_dense", "heldout_narrow", "heldout_big")
 REPORT_METRICS = (("safe_success", "safe success"), ("goal_rate", "goal rate"),
                   ("collision_rate", "collision"), ("timeout_rate", "timeout"),
-                  ("violation_rate", "CBF viol. rate"), ("spl", "SPL"))
+                  ("violation_rate", "CBF viol. rate"),
+                  ("path_efficiency", "path eff."))
 SUMMARY_METRICS = ("safe_success", "goal_rate", "collision_rate", "timeout_rate", "violation_rate",
-                   "violation_magnitude", "intervention_magnitude", "path_efficiency", "spl",
+                   "violation_rate_near", "near_obstacle_share", "episode_violation_rate",
+                   "violation_magnitude", "intervention_magnitude", "path_efficiency",
                    "episode_return", "value_loss", "cbf_penalty")
 
 
@@ -69,13 +71,14 @@ def build_parser():
     parser.add_argument("--policy", choices=POLICY_NAMES, default=None, help="for --mode train")
     parser.add_argument("--seed", type=int, default=0, help="for --mode train")
     parser.add_argument("--seeds", type=int, default=None,
-                        help="number of seeds: --mode all trains seeds 0..N-1 (default 10); --mode report "
+                        help="number of seeds: --mode all trains seeds 0..N-1 (default 3); --mode report "
                              "uses seeds 0..N-1 (default: every seed folder found)")
     parser.add_argument("--space_dim", type=int, default=2, choices=[2, 3])
     parser.add_argument("--safety", default="cbf", choices=["none", "cbf"])
     parser.add_argument("--stage3_curriculum", default="adaptive", choices=["fixed", "adaptive", "uniform"],
-                        help="'adaptive' = feedback-driven category sampling (default)")
-    parser.add_argument("--total_steps", type=int, default=2_500_000, help="same for both policies")
+                        help="curriculum of the stage-3 policy: 'adaptive' (default, the project's method) "
+                             "or the hand-designed 'fixed' easy-to-hard stages")
+    parser.add_argument("--total_steps", type=int, default=1_000_000, help="same for both policies")
     parser.add_argument("--eval_every", type=int, default=10, help="PPO updates between evaluations")
     parser.add_argument("--eval_episodes", type=int, default=10, help="episodes/category during training")
     parser.add_argument("--final_episodes", type=int, default=200, help="episodes/category in the final evaluation")
@@ -206,9 +209,7 @@ def load_protocol_results(arguments):
 
 
 def format_mean_std(values, digits=2):
-    """Format per-seed values as "mean [95% bootstrap CI]" (just "mean" for a single seed).
-
-    (Name kept for compatibility; it no longer reports the std.)
+    """Format per-seed values as "mean +- std" (just "mean" for a single seed).
 
     Args:
         values: np.ndarray. Per-seed values.
@@ -217,26 +218,24 @@ def format_mean_std(values, digits=2):
     Returns:
         str. "--" if no valid value exists.
     """
-    return format_ci(*bootstrap_mean_ci(values), digits=digits)
+    mean_value = mean_of(values)
+    if np.isnan(mean_value):
+        return "--"
+    if np.sum(~np.isnan(values)) <= 1:
+        return f"{mean_value:.{digits}f}"
+    return f"{mean_value:.{digits}f} ± {std_of(values):.{digits}f}"
 
 
 def format_delta(first_values, second_values):
-    """Difference second - first with a paired bootstrap interval when the seeds line up.
-
-    Within one policy (stage 2: same seeds, different categories) the arrays are paired by seed.
-    Between the two policies the seed indices are paired too (both use seeds 0..N-1).
+    """Difference of the means of two per-seed arrays, written with a sign.
 
     Args:
         first_values: np.ndarray. Per-seed values of the reference.
         second_values: np.ndarray. Per-seed values of the compared item.
 
     Returns:
-        str like "+0.12 [+0.03, +0.21]*"; unpaired difference of means if the lengths differ;
-        "--" if undefined.
+        str. "second - first" such as "+0.12" or "-0.30"; "--" if either mean is undefined.
     """
-    if len(first_values) == len(second_values) and len(first_values) > 0:
-        difference, low, high, _num_pairs = paired_bootstrap_difference(first_values, second_values)
-        return format_difference(difference, low, high)
     difference = mean_of(second_values) - mean_of(first_values)
     return "--" if np.isnan(difference) else f"{difference:+.2f}"
 
@@ -305,8 +304,7 @@ def build_report(arguments, results):
              f"- Training steps per policy: {arguments.total_steps:,}",
              f"- Final evaluation: {arguments.final_episodes} episodes per category on fixed seeded layouts",
              "- Seeds finished: " + ", ".join(f"{name}={len(runs)}" for name, runs in results.items()),
-             "- Values are mean [95% bootstrap CI] over seeds; Δ are paired by seed, * = CI excludes 0. "
-             "'off' = raw policy action executed; "
+             "- Values are mean ± std over seeds. 'off' = raw policy action executed; "
              "'on' = CBF filter executed too.", ""]
 
     # ---- stage 1
@@ -368,11 +366,18 @@ def build_report(arguments, results):
         lines.append("_No finished curriculum runs._")
 
     lines += ["", "## Notes", "",
-              "- Only differences marked * have a bootstrap interval that excludes 0.",
+              "- Differences smaller than the seed-to-seed std are not reliable; use more seeds / episodes.",
               "- In the learning-curve figures 'seen' means *categories trained on* and 'heldout' means "
               "*categories never trained on*, so these groups differ between the two policies. Compare the "
               "policies with the per-category tables above and with dim*_protocol_comparison.png.",
-              "- Policies are compared at an equal number of training steps."]
+              "- Policies are compared at an equal number of training steps.",
+              "- The sparse_only policy only ever sees the 2 nearest obstacles (observation mask, see "
+              "src/agent.py): obstacle slots 3-5 never varied during its training, so feeding them to the "
+              "network would be undefined input, not evidence of poor transfer. (With the old normalizer "
+              "this artefact alone dropped its safe success from 0.83 to 0.03 on 'medium'.)",
+              "- Stage 3 with the default --stage3_curriculum adaptive trains the same policy as 'cbf_adaptive' "
+              "in run_experiments.sbatch (same seeds -> identical results; with 'fixed' it equals 'cbf_fixed'); "
+              "reuse those runs to save compute."]
     return lines
 
 
@@ -396,10 +401,8 @@ def write_summary_csv(arguments, results, output_path):
                        "num_seeds": len(per_seed_rows)}
                 for metric_name in SUMMARY_METRICS:
                     values = metric_values(per_seed_rows, category.name, filter_state, metric_name)
-                    mean_value, low, high = bootstrap_mean_ci(values)
-                    row[f"{metric_name}_mean"] = mean_value
-                    row[f"{metric_name}_ci_low"] = low
-                    row[f"{metric_name}_ci_high"] = high
+                    row[f"{metric_name}_mean"] = mean_of(values)
+                    row[f"{metric_name}_std"] = std_of(values)
                 rows.append(row)
     with open(output_path, "w", newline="") as output_file:
         csv_writer = csv.DictWriter(output_file, fieldnames=list(rows[0]))
@@ -460,7 +463,7 @@ def main():
         return
     if arguments.mode == "all":
         for policy_name in POLICY_NAMES:
-            for seed in range(arguments.seeds or 10):
+            for seed in range(arguments.seeds or 3):
                 print(f"\n===== {policy_name}, seed {seed} =====")
                 train_and_evaluate_policy(arguments, policy_name, seed)
     write_report_files(arguments)

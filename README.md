@@ -2,7 +2,11 @@
 
 This project trains PPO agents to navigate a point robot through spherical obstacles in 2D or 3D. It compares plain reinforcement learning with control-barrier-function (CBF) filtering and an adaptive curriculum that focuses training on difficult environment categories.
 
-> **Changed in this revision:** see [`CHANGES.md`](CHANGES.md) for the fixes (observation normalization, path efficiency, timeout rate, curriculum, executed-action PPO, anti-stall, KL early stop, 10 seeds, bootstrap CIs, mix-matched controls). Results in `results/` and any `runs/` produced before these changes are not comparable and must be re-run.
+> **Read `CHANGES.md` first.** It lists the bugs found by analysing the first set of results (observation-normalizer
+> artifact, path-efficiency > 1, outcome-mix-confounded violation rate, adaptive-curriculum collapse, ...), how
+> they were fixed, and what has not been re-validated. Old `runs/` are not comparable with new code; retrain.
+> `python analyze_results.py --project_root . --output_dir results_analysis` makes the cross-method tables,
+> failure-mode figure and bootstrap significance tests. `python -m unittest discover tests` runs the regression tests.
 
 The environment, safety filter, curriculum, PPO agent, plotting, and experiment utilities are implemented as separate Python modules. Library code lives in `src/`; the root folder holds the command-line entry points.
 
@@ -11,10 +15,7 @@ The environment, safety filter, curriculum, PPO agent, plotting, and experiment 
 - `src/env.py`: Gymnasium point-navigation environment
 - `src/cbf.py`: CBF constraints and minimum-deviation safety filter
 - `src/curriculum.py`: uniform, fixed-stage, and adaptive category sampling
-- `src/agent.py`: compact PPO implementation (entropy bonus, target-KL early stop, LR annealing)
-- `src/normalization.py`: observation normalizer with std floor and masked obstacle slots
-- `src/stats.py`: bootstrap confidence intervals and paired differences over seeds
-- `src/report.py`: `comparison_report.md`, filter off/on side by side, adaptive vs. every baseline
+- `src/agent.py`: compact PPO implementation
 - `src/config.py`: environment, category, and reward settings
 - `src/paths.py`: `runs/` -> `results/` folder mirroring and run discovery
 - `src/plotting.py`: all result figures (learning curves, loss plots, generalization, filter gap, per-run evaluation report, protocol comparison)
@@ -27,8 +28,7 @@ Root folder (entry points)
 - `evaluate.py`: checkpoint evaluation with the CBF filter on/off; also writes the per-run report figure and LaTeX table
 - `run_protocol.py`: the sparse-only -> dense -> curriculum experiment (see below)
 - `analyze_runs.sh`: runs all evaluation, visualization, and plotting for a `runs/` folder (see below)
-- `run_experiments.sbatch`, `run_controls.sbatch`, `run_protocol.sbatch`: SLURM job arrays
-- `submit_all.sh`: submits the experiments and then the mix-matched controls (dependency)
+- `run_experiments.sbatch`, `run_protocol.sbatch`: SLURM job arrays
 
 ## Requirements
 
@@ -96,14 +96,7 @@ python train.py --safety cbf --curriculum adaptive \
   --adaptive_safety --out runs/cbf_adaptive_pref
 ```
 
-Two controls copy the category mix of a finished adaptive run (same seed) without its feedback loop:
-
-```bash
-python train.py --safety cbf --curriculum static --mix_from runs/cbf_adaptive --out runs/cbf_mix_static
-python train.py --safety cbf --curriculum replay --mix_from runs/cbf_adaptive --out runs/cbf_mix_replay
-```
-
-By default, training runs in 2D for 2,500,000 environment steps. Use `--space_dim 3` for 3D spheres:
+By default, training runs in 2D for 1,000,000 environment steps. Use `--space_dim 3` for 3D spheres:
 
 ```bash
 python train.py --space_dim 3 --safety cbf --curriculum adaptive \
@@ -120,18 +113,16 @@ A **curriculum mode** controls which of the training categories are sampled when
 
 - `--curriculum uniform`: sample all training categories uniformly. This is the baseline and maintains a fixed mix of easy and difficult environments.
 - `--curriculum fixed`: use a hand-designed easy-to-hard schedule. Training begins with `sparse`, then progressively unlocks `medium`, `dense`, `narrow`, and `dense_noisy` according to training progress.
-- `--curriculum adaptive`: score every category by **learning progress** (|fast EMA − slow EMA| of its safe-success rate) plus a bonus when its success lies in the 0.3–0.7 band, using absolute (not max-normalized) values; sample with a softmax, a per-category floor, and EMA-smoothed probabilities. Categories that stay unlearnable get no progress and no band bonus, so they are not chased.
-- `--curriculum static --mix_from <run>`: constant probabilities equal to the episode mix of a finished adaptive run.
-- `--curriculum replay --mix_from <run>`: replays that run's probability schedule over training progress.
+- `--curriculum adaptive`: estimate each category's difficulty from the unfiltered (raw-action) CBF statistics of recent *training* episodes (updated after every PPO update; periodic evaluation is only the fallback for categories with too few episodes). Difficulty = absolute, clipped violation rate / violation magnitude / intervention magnitude, plus a learning-progress term (change of the success-rate EMA). Probabilities are a softmax over these scores, mixed with a hard per-category floor and smoothed over time.
+- `--curriculum static`: constant mix given with `--static_probabilities p1 ... pN`; the matched control for an adaptive run.
 
 Adaptive sampling uses:
 
-- `--curriculum_score`: `progress_band` (default), `progress`, `band`, or `violation` (old idea, now absolute).
-- `--curriculum_signal`: `train` (default; outcomes of the training episodes, free) or `eval` (dedicated unfiltered evaluation of the training pool, `--curriculum_eval_episodes 20`).
-- `--curriculum_every`: PPO updates between curriculum updates (default `2`).
-- `--softmax_beta`: softmax temperature (default `1.0`; was `3.0`).
-- `--category_floor`: minimum probability per category (default `0.10`; replaces `--uniform_exploration`).
-- `--probability_smoothing`: EMA step of the probabilities (default `0.3`).
+- `--softmax_beta` (default `1.0`): softmax temperature; higher values concentrate the distribution.
+- `--min_category_probability` (default `0.10`): hard floor for every category, so easy categories are never forgotten.
+- `--progress_weight` (default `1.0`), `--probability_smoothing` (default `0.5`), `--min_episodes_for_estimate` (default `5`).
+
+Training-safety options: `--safety none|cbf|cbf_reward_only`, `--cbf_reward_weight`, `--filter_imitation_coef` (default `0.5`, pulls the policy toward the filtered action), `--stall_penalty_weight`, `--obstacle_count_scale` (default 1 in 2D, 3 in 3D), `--observation_mask auto|none`.
 
 Held-out categories are never sampled by any curriculum mode. They are reserved for periodic and final evaluation to measure generalization.
 
@@ -163,7 +154,7 @@ Each category is reported twice:
 - `filter off`: the raw PPO action is executed
 - `filter on`: the CBF-filtered action is executed
 
-Reported metrics include safe success, collision rate, **timeout rate**, goal rate, CBF violation rate and magnitude, filter intervention magnitude, path efficiency (`min(1, (start-goal distance − goal radius) / travelled)`, successful episodes only) and SPL (success weighted by path length, over all episodes). The default is 200 episodes per category. Unless `--skip_figures` is given, `evaluate.py` also saves a bar-chart figure and a LaTeX table in the mirrored results folder (here `results/experiments/dim2/cbf_adaptive/seed0/`). With `--reuse_csv`, an existing `--output_csv` is read instead of running the episodes again, so the figure and table can be regenerated in seconds.
+Reported metrics include collision rate, goal rate, safe success, CBF violation rate and magnitude, filter intervention magnitude, and path efficiency. Unless `--skip_figures` is given, `evaluate.py` also saves a bar-chart figure and a LaTeX table in the mirrored results folder (here `results/experiments/dim2/cbf_adaptive/seed0/`). With `--reuse_csv`, an existing `--output_csv` is read instead of running the episodes again, so the figure and table can be regenerated in seconds.
 
 ## Training outputs
 
@@ -204,7 +195,7 @@ Options:
 
 | Option | Meaning |
 |---|---|
-| `--episodes N` | evaluation episodes per category (default 200) |
+| `--episodes N` | evaluation episodes per category (default 50) |
 | `--seed N` | layout seed of the trajectory figures (default 0) |
 | `--categories "dense heldout_dense"` | categories drawn in the trajectory figure |
 | `--force-eval` | run the evaluation episodes again; by default the `final_evaluation.csv` written by the SLURM job is reused and only the figures are redrawn |
@@ -234,31 +225,31 @@ python -m src.plotting --runs_dir runs/experiments --space_dim 2   # comparison 
 
 1. Train a policy only on `sparse` and evaluate it there.
 2. Run that same policy on `dense` (and every other category) and record the results.
-3. Train a new policy with the feedback-driven `adaptive` curriculum (sparse -> medium -> dense -> narrow -> dense_noisy),
-   evaluate it on the complex categories, and compare it with the stage-1 policy.
+3. Train a new policy with the **adaptive** curriculum (`--stage3_curriculum adaptive`, default; `fixed` gives the
+   hand-designed easy-to-hard schedule), evaluate it on the complex categories, and compare it with the stage-1 policy.
 
 ```bash
-python run_protocol.py --mode all --seeds 10 --total_steps 2500000     # everything, sequentially
-sbatch run_protocol.sbatch                                            # or on the cluster (20 tasks)
+python run_protocol.py --mode all --seeds 3 --total_steps 1000000     # everything, sequentially
+sbatch run_protocol.sbatch                                            # or on the cluster (10 tasks = 2 policies x 5 seeds)
 bash analyze_runs.sh runs/protocol/dim2                               # after all tasks finished (report + all figures)
 ```
 
 Outputs: `runs/protocol/dim2/<sparse_only|curriculum>/seed*/`. In `results/protocol/dim2/`, the Markdown
-report `protocol_report.md` (tables for each stage, mean [95% bootstrap CI] over seeds), `protocol_summary.csv`, and
+report `protocol_report.md` (tables for each stage, mean ± std over seeds), `protocol_summary.csv`, and
 `protocol_comparison.png` are written. Policy-specific learning-curve and loss figures are written to
 `results/protocol/dim2/sparse_only/` and `results/protocol/dim2/curriculum/`. The per-run evaluation and
 trajectory figures are in `results/protocol/dim2/<policy>/seed<N>/`.
 
 ## Experiment scripts
 
-`run_experiments.sbatch` defines 50 training jobs: five methods across ten seeds (2.5M steps, 200 final evaluation episodes per category). `run_controls.sbatch` adds `cbf_mix_static` and `cbf_mix_replay` (20 jobs) and must run after it: use `bash submit_all.sh`. Runs are written to `runs/experiments/dim<D>/<method>/seed<N>/`. Each job also writes a final evaluation table (`final_evaluation.txt` / `.csv`); figures are created afterwards with `bash analyze_runs.sh runs/experiments/dim2`.
+`run_experiments.sbatch` defines 15 training jobs: five methods across three seeds, written to `runs/experiments/dim<D>/<method>/seed<N>/`. Each job also writes a final evaluation table (`final_evaluation.txt` / `.csv`); figures are created afterwards with `bash analyze_runs.sh runs/experiments/dim2`.
 
 ### Protocol vs. broad experiment
 
 The repository provides two different experiment entry points:
 
-- `run_protocol.py` / `run_protocol.sbatch` run a focused transfer-learning experiment. They compare a policy trained only on `sparse` against a new policy trained with an adaptive curriculum. The sparse-only policy is also evaluated on `dense`, `narrow`, noisy, and held-out categories to measure transfer. This uses 2 policies x 10 seeds = 20 runs.
-- `run_experiments.sbatch` runs a broader method comparison. It compares 5 configurations across 3 seeds: plain RL, uniform CBF, fixed-curriculum CBF, adaptive-curriculum CBF, and adaptive-curriculum CBF with a preferred safety margin. This uses 5 methods x 10 seeds = 50 runs, plus 20 control runs.
+- `run_protocol.py` / `run_protocol.sbatch` run a focused transfer-learning experiment. They compare a policy trained only on `sparse` against a new policy trained with the adaptive curriculum. The sparse-only policy is also evaluated on `dense`, `narrow`, noisy, and held-out categories to measure transfer. This uses 2 policies x 5 seeds = 10 runs.
+- `run_experiments.sbatch` runs a broader method comparison. It compares 9 configurations across 5 seeds: plain RL, uniform CBF, fixed-curriculum CBF, adaptive-curriculum CBF, adaptive + preferred safety margin, and four controls/ablations (`cbf_static` matched mix, `cbf_filter_only`, `cbf_reward_only`, `cbf_adaptive_noimit`). This uses 9 methods x 5 seeds = 45 runs.
 
 Use `run_protocol.py` to answer the specific question "Does curriculum training transfer better than training only on sparse environments?" Use `run_experiments.sbatch` to compare the overall performance of all implemented safety and curriculum methods.
 
@@ -267,8 +258,8 @@ The protocol runs in three modes:
 ```bash
 python run_protocol.py --mode train --policy sparse_only --seed 0
 python run_protocol.py --mode train --policy curriculum --seed 0
-python run_protocol.py --mode all --seeds 10 --total_steps 2500000
-python run_protocol.py --mode report --seeds 10
+python run_protocol.py --mode all --seeds 3 --total_steps 1000000
+python run_protocol.py --mode report --seeds 3
 ```
 
 `--mode train` trains one policy/seed, `--mode all` trains both policies across the requested seeds and generates the report, and `--mode report` aggregates already-finished runs (without `--seeds`, every finished seed folder is used; `analyze_runs.sh` calls this mode for you).

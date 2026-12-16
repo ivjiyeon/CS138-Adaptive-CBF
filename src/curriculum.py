@@ -2,242 +2,217 @@
 
 Modes:
   uniform  - random sampling baseline.
-  fixed    - hand-designed schedule: the pool of categories grows easy -> hard with progress.
-  adaptive - softmax over ABSOLUTE per-category scores, mixed with a per-category floor and
-             smoothed over time (see Curriculum.update).
-  static   - constant, user-given probabilities (e.g. the average mix an adaptive run ended up
-             using: the "same sample mix" control).
-  replay   - replays the probability schedule of a finished adaptive run over training progress
-             (same mix AND same timing, but no feedback from the current policy).
+  fixed    - hand-designed schedule: categories unlock easy -> hard; the newest one is sampled more.
+  adaptive - softmax over safety-based difficulty + learning progress, with a hard probability floor
+             per category and smoothing over time (see Curriculum.update).
+  static   - a constant, user-given sampling distribution. Use it as the matched control of an
+             adaptive run: if a static mix equal to the adaptive average performs the same, the
+             adaptivity itself adds nothing and only the category mix matters.
 
-Why the adaptive mode changed (old behaviour -> problem -> fix):
-  * Scores were divided by their max over categories, so a category with violation rate 0.02 and
-    one with 0.01 looked as different as 1.0 vs 0.5, and beta=3 then put almost all mass on one
-    category. -> scores are absolute and beta defaults to 1.
-  * Scoring by raw violation chases categories that stay hard no matter what (dense_noisy: the
-    disturbance alone causes violations). -> default score is learning progress (how fast safe
-    success is changing) plus a bonus for categories in the 0.3-0.7 success band, where training
-    signal is most useful. 'violation' is kept as an option, without max-normalization.
-  * Easy categories could drop to eta/N = 4% and be forgotten; probabilities jumped at every
-    evaluation. -> every category keeps at least `category_floor` and the probabilities are an EMA.
+Why the adaptive mode differs from the first version (see the analysis of results/):
+  * scores were normalised by the maximum over categories, so one category always scored 1 even if
+    all were easy; scores are now ABSOLUTE (fixed reference scales);
+  * with softmax_beta=3 and scores up to 3 the sampling ratio reached exp(9); the default beta is 1;
+  * the easiest categories were sampled only 4% of the time (forgetting); each category now keeps
+    at least `min_probability_per_category`;
+  * difficulty alone keeps chasing categories that never become learnable; a learning-progress
+    term rewards categories whose success rate is currently changing;
+  * probabilities swung between updates because of noisy 10-episode estimates; they are now
+    smoothed with an exponential moving average.
 """
-import csv
-import os
+from collections import deque
 
 import numpy as np
 
-SCORE_MODES = ("progress_band", "progress", "band", "violation")
 
+class CategoryStatistics:
+    """Sliding-window statistics of finished TRAINING episodes, one window per category.
 
-def _band_score(success, band_low, band_high):
-    """Tent-shaped preference for intermediate success rates.
-
-    Args:
-        success: np.ndarray. Success estimates in [0, 1] (NaN = no data yet).
-        band_low, band_high: floats. Scores are 1 inside [band_low, band_high] and fall
-            linearly to 0 at success 0 and 1.
-
-    Returns:
-        np.ndarray in [0, 1] (0 where success is NaN).
+    They are free (no extra simulation) and are available after every PPO update, so the
+    curriculum can react 10x more often than with periodic evaluation episodes.
     """
-    success = np.asarray(success, dtype=float)
-    below = np.clip(success / max(band_low, 1e-8), 0.0, 1.0)
-    above = np.clip((1.0 - success) / max(1.0 - band_high, 1e-8), 0.0, 1.0)
-    score = np.minimum(below, above)
-    return np.where(np.isnan(success), 0.0, score)
+
+    def __init__(self, num_categories, window_size=20):
+        """Args:
+            num_categories: int. Number of categories in the training pool.
+            window_size: int. Number of most recent episodes kept per category.
+        """
+        self.windows = [deque(maxlen=window_size) for _ in range(num_categories)]
+
+    def record_episode(self, category_position, episode_summary):
+        """Store one finished episode.
+
+        Args:
+            category_position: int. Position of the category in the training pool.
+            episode_summary: dict with "violation_rate" (fraction of steps whose raw action
+                violated the CBF condition), "violation_magnitude" (mean per step),
+                "intervention_magnitude" (mean per step) and "safe_success" (0/1).
+
+        Returns:
+            None.
+        """
+        self.windows[category_position].append(episode_summary)
+
+    def num_episodes(self, category_position):
+        """Args:
+            category_position: int. Position of the category in the training pool.
+
+        Returns:
+            int. Number of episodes currently stored for that category.
+        """
+        return len(self.windows[category_position])
+
+    def summary(self, category_position):
+        """Args:
+            category_position: int. Position of the category in the training pool.
+
+        Returns:
+            dict with the same four keys as record_episode (window means), or None if the window is empty.
+        """
+        window = self.windows[category_position]
+        if not window:
+            return None
+        return {key: float(np.mean([episode[key] for episode in window])) for key in window[0]}
 
 
 class Curriculum:
-    """Samples category indices according to the chosen curriculum mode."""
+    """Samples category positions according to the chosen curriculum mode."""
 
-    def __init__(self, num_categories, mode="adaptive", score_mode="progress_band",
-                 softmax_beta=1.0, category_floor=0.10, probability_smoothing=0.3,
-                 fast_ema=0.3, slow_ema=0.05, progress_scale=0.1, max_progress_score=2.0,
-                 band=(0.3, 0.7), violation_weights=(1.0, 1.0, 1.0),
-                 static_probabilities=None, replay_schedule=None, seed=0):
+    def __init__(self, num_categories, mode="adaptive", metric_weights=(1.0, 0.5, 0.5),
+                 metric_scales=(1.0, 0.1, 0.2), progress_weight=1.0, softmax_beta=1.0,
+                 min_probability_per_category=0.10, probability_smoothing=0.5,
+                 success_smoothing=0.3, uniform_exploration=None, static_probabilities=None,
+                 fixed_unlock_fraction=0.6, fixed_newest_weight=2.0, seed=0):
         """Args:
             num_categories: int. Number of trainable categories N (held-out ones excluded).
-            mode: "uniform", "fixed", "adaptive", "static" or "replay".
-            score_mode: adaptive score, one of SCORE_MODES:
-                progress_band - band(success) + learning progress (default),
-                progress      - learning progress only,
-                band          - band(success) only,
-                violation     - w . (violation rate, violation magnitude, intervention), absolute.
-            softmax_beta: float > 0. How strongly sampling favours high scores.
-            category_floor: float. Minimum probability of every category (needs N * floor <= 1).
-            probability_smoothing: float in (0, 1]. EMA step toward the new target distribution
-                (1 = jump immediately, like the old code).
-            fast_ema, slow_ema: floats. Step sizes of the fast / slow success averages; learning
-                progress = |fast - slow| (absolute, so forgetting counts as progress too).
-            progress_scale: float. Learning progress is divided by this (0.1 change in success
-                -> score 1).
-            max_progress_score: float. Cap of the learning-progress score.
-            band: (low, high). Success band that gets the full band score.
-            violation_weights: (w_v, w_m, w_c) for score_mode "violation".
-            static_probabilities: sequence of N probabilities (mode "static").
-            replay_schedule: list of (training_progress, probabilities) sorted by progress
-                (mode "replay"); the last entry with progress <= current progress is used.
+            mode: "uniform", "fixed", "adaptive" or "static".
+            metric_weights: (w_rate, w_magnitude, w_intervention) weights of the three safety
+                metrics in the difficulty score (Eq. 10).
+            metric_scales: reference values that divide the three metrics before clipping to [0, 1].
+                Absolute scales replace the old max-normalisation. Defaults match the typical
+                range of the unfiltered policy (violation rate is already in [0, 1]).
+            progress_weight: float. Weight of the learning-progress term (0 disables it).
+            softmax_beta: float > 0. Sharpness of the softmax over scores (Eq. 11).
+            min_probability_per_category: float. Hard floor of every category's sampling
+                probability; must satisfy N * floor <= 1.
+            probability_smoothing: float in [0, 1). Fraction of the OLD probabilities kept at each update.
+            success_smoothing: float in (0, 1]. EMA factor for the per-category success rate used
+                to measure learning progress.
+            uniform_exploration: float or None. Legacy option; if given it overrides the floor with
+                uniform_exploration / N.
+            static_probabilities: sequence of N probabilities for mode "static".
+            fixed_unlock_fraction: float in (0, 1]. In "fixed" mode all categories are unlocked
+                once this fraction of training is done (stages are equally long before that).
+            fixed_newest_weight: float >= 1. In "fixed" mode the newest unlocked category is sampled
+                with this relative weight (older ones have weight 1), so hard categories are not starved.
             seed: int. Seed of the sampling random generator.
         """
-        assert mode in ("uniform", "fixed", "adaptive", "static", "replay")
-        assert score_mode in SCORE_MODES
-        assert num_categories * category_floor <= 1.0 + 1e-9, "category_floor too large"
+        assert mode in ("uniform", "fixed", "adaptive", "static")
         self.num_categories = num_categories
         self.mode = mode
-        self.score_mode = score_mode
+        self.metric_weights = np.asarray(metric_weights, dtype=float)
+        self.metric_scales = np.asarray(metric_scales, dtype=float)
+        self.progress_weight = progress_weight
         self.softmax_beta = softmax_beta
-        self.category_floor = category_floor
+        self.floor = (uniform_exploration / num_categories if uniform_exploration is not None
+                      else min_probability_per_category)
+        assert num_categories * self.floor <= 1.0 + 1e-9, "probability floor too large"
         self.probability_smoothing = probability_smoothing
-        self.fast_ema, self.slow_ema = fast_ema, slow_ema
-        self.progress_scale, self.max_progress_score = progress_scale, max_progress_score
-        self.band = band
-        self.violation_weights = violation_weights
+        self.success_smoothing = success_smoothing
+        self.fixed_unlock_fraction = fixed_unlock_fraction
+        self.fixed_newest_weight = fixed_newest_weight
         self.random_generator = np.random.default_rng(seed)
-
-        self.success_fast = np.full(num_categories, np.nan)
-        self.success_slow = np.full(num_categories, np.nan)
+        self.difficulty_scores = np.zeros(num_categories)
         self.learning_progress = np.zeros(num_categories)
-        self.scores = np.zeros(num_categories)
+        self.success_ema = np.full(num_categories, np.nan)
         self.sampling_probabilities = np.full(num_categories, 1.0 / num_categories)
-
         if mode == "static":
             probabilities = np.asarray(static_probabilities, dtype=float)
-            assert probabilities.shape == (num_categories,), "static_probabilities has the wrong length"
+            assert probabilities.shape == (num_categories,), "static_probabilities needs one value per category"
             self.sampling_probabilities = probabilities / probabilities.sum()
-        if mode == "replay":
-            assert replay_schedule, "replay mode needs a replay_schedule"
-            self.replay_schedule = [(float(progress), np.asarray(probs, dtype=float) / np.sum(probs))
-                                    for progress, probs in replay_schedule]
-            self.sampling_probabilities = self.replay_schedule[0][1]
 
-    # ------------------------------------------------------------------ adaptive
-    def update(self, category_stats):
-        """Update scores and sampling probabilities (adaptive mode only).
+    def update(self, category_metrics):
+        """Recompute difficulty scores and sampling probabilities. Only active in "adaptive" mode.
+
+        score_i = sum_k w_k * clip(metric_k_i / scale_k, 0, 1)  +  progress_weight * progress_i
+        progress_i = clip(|EMA_t(success_i) - EMA_{t-1}(success_i)| / 0.05, 0, 1)
+        raw_i = softmax(beta * score)_i, then p_i = floor + (1 - N * floor) * raw_i, and finally
+        p <- smoothing * p_old + (1 - smoothing) * p  (still sums to 1, floor is preserved).
 
         Args:
-            category_stats: list (length num_categories) of dicts with
-                "success": safe-success rate in [0, 1] measured since the last update (NaN or a
-                    missing key if the category had no episodes),
-                "num_episodes": int, episodes behind "success" (0 = no data, category skipped),
-                and for score_mode "violation": "violation_rate", "violation_magnitude",
-                "intervention_magnitude".
+            category_metrics: list of dicts (length num_categories) with "violation_rate" (Eq. 7),
+                "violation_magnitude" (Eq. 8), "intervention_magnitude" (Eq. 9) and, optionally,
+                "safe_success" (needed for the learning-progress term).
 
         Returns:
-            None. Updates success_fast / success_slow, learning_progress, scores and
-            sampling_probabilities.
+            None. Updates difficulty_scores, learning_progress and sampling_probabilities.
         """
         if self.mode != "adaptive":
             return
-        for index, stats in enumerate(category_stats):
-            success = stats.get("success", np.nan)
-            if stats.get("num_episodes", 0) <= 0 or success is None or np.isnan(success):
-                continue
-            if np.isnan(self.success_fast[index]):
-                self.success_fast[index] = self.success_slow[index] = success
-            else:
-                self.success_fast[index] += self.fast_ema * (success - self.success_fast[index])
-                self.success_slow[index] += self.slow_ema * (success - self.success_slow[index])
-        self.learning_progress = np.nan_to_num(np.abs(self.success_fast - self.success_slow))
+        metric_matrix = np.array([[metrics["violation_rate"], metrics["violation_magnitude"],
+                                   metrics["intervention_magnitude"]] for metrics in category_metrics])
+        scaled_metrics = np.clip(metric_matrix / self.metric_scales[None, :], 0.0, 1.0)
+        difficulty = scaled_metrics @ self.metric_weights
 
-        progress_score = np.minimum(self.learning_progress / self.progress_scale, self.max_progress_score)
-        band_score = _band_score(self.success_fast, *self.band)
-        if self.score_mode == "progress_band":
-            self.scores = band_score + progress_score
-        elif self.score_mode == "progress":
-            self.scores = progress_score
-        elif self.score_mode == "band":
-            self.scores = band_score
-        else:  # violation, absolute (no max-normalization)
-            weight_rate, weight_magnitude, weight_intervention = self.violation_weights
-            self.scores = np.array([
-                weight_rate * stats.get("violation_rate", 0.0)
-                + weight_magnitude * stats.get("violation_magnitude", 0.0)
-                + weight_intervention * stats.get("intervention_magnitude", 0.0)
-                for stats in category_stats])
-        # Categories never measured keep a neutral score of 0.
+        if all("safe_success" in metrics for metrics in category_metrics):
+            current_success = np.array([metrics["safe_success"] for metrics in category_metrics], dtype=float)
+            previous_ema = self.success_ema.copy()
+            is_first = np.isnan(previous_ema)
+            self.success_ema = np.where(
+                is_first, current_success,
+                (1 - self.success_smoothing) * np.nan_to_num(previous_ema) + self.success_smoothing * current_success)
+            self.learning_progress = np.where(
+                is_first, 0.0, np.clip(np.abs(self.success_ema - np.nan_to_num(previous_ema)) / 0.05, 0.0, 1.0))
+        self.difficulty_scores = difficulty + self.progress_weight * self.learning_progress
 
-        exp_scores = np.exp(self.softmax_beta * (self.scores - self.scores.max()))
-        softmax = exp_scores / exp_scores.sum()
-        target = self.category_floor + (1.0 - self.num_categories * self.category_floor) * softmax
-        # A convex combination of distributions that respect the floor still respects it.
-        self.sampling_probabilities = ((1.0 - self.probability_smoothing) * self.sampling_probabilities
-                                       + self.probability_smoothing * target)
-        self.sampling_probabilities /= self.sampling_probabilities.sum()
+        # Subtracting the max before exp() keeps the softmax numerically stable.
+        exp_scores = np.exp(self.softmax_beta * (self.difficulty_scores - self.difficulty_scores.max()))
+        target_probabilities = (self.floor + (1.0 - self.num_categories * self.floor)
+                                * exp_scores / exp_scores.sum())
+        self.sampling_probabilities = (self.probability_smoothing * self.sampling_probabilities
+                                       + (1.0 - self.probability_smoothing) * target_probabilities)
 
-    # ------------------------------------------------------------------ sampling
-    def current_probabilities(self, training_progress=0.0):
-        """Distribution in effect at a given point of training (for logging and sampling).
+    def fixed_probabilities(self, training_progress):
+        """Sampling distribution of the "fixed" schedule at a given training progress.
 
         Args:
-            training_progress: float in [0, 1].
+            training_progress: float in [0, 1]. Fraction of training completed.
 
         Returns:
-            np.ndarray, shape (num_categories,).
+            np.ndarray, shape (num_categories,), sums to 1. Categories beyond the number unlocked
+            so far get probability 0; the newest unlocked category has weight fixed_newest_weight.
         """
-        if self.mode == "fixed":
-            num_unlocked = min(self.num_categories, 1 + int(training_progress * self.num_categories))
-            probabilities = np.zeros(self.num_categories)
-            probabilities[:num_unlocked] = 1.0 / num_unlocked
-            return probabilities
-        if self.mode == "uniform":
-            return np.full(self.num_categories, 1.0 / self.num_categories)
-        if self.mode == "replay":
-            probabilities = self.replay_schedule[0][1]
-            for progress, scheduled in self.replay_schedule:
-                if progress <= training_progress + 1e-12:
-                    probabilities = scheduled
-                else:
-                    break
-            self.sampling_probabilities = probabilities
-            return probabilities
-        return self.sampling_probabilities
+        stage_progress = min(1.0, training_progress / self.fixed_unlock_fraction)
+        num_unlocked = min(self.num_categories, 1 + int(stage_progress * self.num_categories))
+        weights = np.zeros(self.num_categories)
+        weights[:num_unlocked] = 1.0
+        weights[num_unlocked - 1] = self.fixed_newest_weight if num_unlocked > 1 else 1.0
+        return weights / weights.sum()
 
     def sample(self, training_progress=0.0):
-        """Sample the category index for the next episode.
+        """Sample the category position for the next episode.
 
         Args:
-            training_progress: float in [0, 1]. Fraction of training completed (used by the
-                "fixed" and "replay" modes).
+            training_progress: float in [0, 1]. Fraction of training completed (used only by "fixed").
 
         Returns:
-            int. Index of the sampled category (0 <= index < num_categories).
+            int. Position of the sampled category (0 <= position < num_categories).
         """
         if self.mode == "uniform":
             return int(self.random_generator.integers(self.num_categories))
-        probabilities = self.current_probabilities(training_progress)
-        return int(self.random_generator.choice(self.num_categories, p=probabilities))
+        if self.mode == "fixed":
+            probabilities = self.fixed_probabilities(training_progress)
+            return int(self.random_generator.choice(self.num_categories, p=probabilities))
+        return int(self.random_generator.choice(self.num_categories, p=self.sampling_probabilities))
 
+    def fixed_mix_over_training(self, resolution=10_000):
+        """Average share of each category over the whole run in "fixed" mode (for reporting).
 
-# ====================================================================== mix-matched controls
-def load_mix_from_run(run_directory, pool_names):
-    """Read the category mix an earlier (adaptive) run actually trained on.
+        Args:
+            resolution: int. Number of progress points used for the numerical integral.
 
-    Uses the per-update columns of <run_directory>/train_losses.csv written by train.py:
-    episodes_<category> (episodes started in that update) and sampling_prob_<category>.
-
-    Args:
-        run_directory: str. Folder of the finished run (e.g. runs/experiments/dim2/cbf_adaptive/seed0).
-        pool_names: list[str]. Category names of the training pool, in curriculum order.
-
-    Returns:
-        static_probabilities: np.ndarray, shape (N,). Fraction of all training episodes that
-            came from each category (the "same overall mix").
-        replay_schedule: list of (training_progress, probabilities), one per PPO update, where
-            training_progress is the update's start as a fraction of all updates.
-    """
-    path = os.path.join(run_directory, "train_losses.csv")
-    if not os.path.exists(path):
-        raise SystemExit(f"--mix_from: {path} not found (train the adaptive run first)")
-    with open(path, newline="") as csv_file:
-        rows = list(csv.DictReader(csv_file))
-    missing = [name for name in pool_names if f"episodes_{name}" not in rows[0]]
-    if missing:
-        raise SystemExit(f"--mix_from: {path} has no episodes_* columns for {missing} "
-                         "(it was written by an older train.py; re-run the adaptive run)")
-    episode_counts = np.array([[float(row[f"episodes_{name}"]) for name in pool_names] for row in rows])
-    static_probabilities = episode_counts.sum(0) / max(episode_counts.sum(), 1.0)
-    num_updates = len(rows)
-    replay_schedule = [(update_index / num_updates,
-                        [float(row[f"sampling_prob_{name}"]) for name in pool_names])
-                       for update_index, row in enumerate(rows)]
-    return static_probabilities, replay_schedule
+        Returns:
+            np.ndarray, shape (num_categories,), sums to 1.
+        """
+        return np.mean([self.fixed_probabilities(progress)
+                        for progress in np.linspace(0.0, 1.0, resolution, endpoint=False)], axis=0)

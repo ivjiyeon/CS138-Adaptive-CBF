@@ -1,12 +1,10 @@
 """Compact PPO agent: diagonal Gaussian policy, GAE advantages, running observation normalisation."""
-from dataclasses import asdict, dataclass, fields
+from dataclasses import dataclass
 
 import numpy as np
 import torch
 import torch.nn as nn
 from torch.distributions import Normal
-
-from src.normalization import ObservationNormalizer
 
 
 @dataclass
@@ -14,27 +12,23 @@ class PPOConfig:
     """PPO hyper-parameters.
 
     Attributes:
-        learning_rate: Initial Adam step size.
-        anneal_lr: If True the step size decays linearly to 0 over training (train.py passes the
-            current value to update()).
+        learning_rate: Adam step size.
         discount_gamma: Reward discount factor.
         gae_lambda: Bias/variance trade-off of generalized advantage estimation.
         clip_range: PPO ratio clipping epsilon.
-        update_epochs: Maximum passes over each rollout per update.
+        update_epochs: Passes over each rollout per update.
         minibatch_size: Samples per gradient step.
         value_loss_coef: Weight of the value-function loss.
-        entropy_coef: Weight of the entropy bonus (0.005 keeps the policy std from collapsing
-            early; the old default 0.0 let it shrink before the hard categories were explored).
-        target_kl: Early stop: the update stops as soon as a minibatch's approximate KL exceeds
-            kl_stop_factor * target_kl (None disables it). Before this, one dim3 cbf_fixed update
-            reached an approximate KL of 0.18.
-        kl_stop_factor: See target_kl.
+        entropy_coef: Weight of the entropy bonus.
         max_grad_norm: Gradient-norm clipping threshold.
         hidden_size: Units per hidden layer of the policy and value networks.
-        std_floor: Lower bound of the observation standard deviation in the normalizer.
+        target_kl: Stop the remaining epochs of an update once the mean approximate KL of an epoch
+            exceeds 1.5 * target_kl (guards against rare destabilizing updates). None disables it.
+        filter_imitation_coef: Weight of the optional auxiliary loss that pulls the policy mean
+            toward the action the safety filter actually executed (direct corrective supervision,
+            as described in the CBF-RL paper). 0.0 disables it.
     """
     learning_rate: float = 3e-4
-    anneal_lr: bool = True
     discount_gamma: float = 0.99
     gae_lambda: float = 0.95
     clip_range: float = 0.2
@@ -42,11 +36,60 @@ class PPOConfig:
     minibatch_size: int = 256
     value_loss_coef: float = 0.5
     entropy_coef: float = 0.005
-    target_kl: float = 0.02
-    kl_stop_factor: float = 1.5
     max_grad_norm: float = 0.5
     hidden_size: int = 128
-    std_floor: float = 0.1
+    target_kl: float = 0.03
+    filter_imitation_coef: float = 0.5
+
+
+class RunningNormalizer:
+    """Tracks a running mean / variance of observations and standardizes new ones."""
+
+    def __init__(self, observation_dim, epsilon=1e-4, minimum_std=0.1):
+        """Args:
+            observation_dim: int. Size of the observation vector.
+            epsilon: float. Initial pseudo-count that avoids division by zero.
+            minimum_std: float. Floor of the standard deviation used for scaling. Without it a
+                feature that was constant during training (for example the padded obstacle slots
+                of a policy trained on 2 obstacles, variance ~1e-10) would be amplified ~10,000x as
+                soon as it varies, saturating the network input at +-10.
+        """
+        self.mean = np.zeros(observation_dim)
+        self.variance = np.ones(observation_dim)
+        self.count = epsilon
+        self.minimum_std = minimum_std
+
+    def update(self, observation_batch):
+        """Merge a batch of observations into the running statistics (parallel-variance formula).
+
+        Args:
+            observation_batch: np.ndarray, shape (batch_size, observation_dim).
+
+        Returns:
+            None. Updates self.mean, self.variance and self.count in place.
+        """
+        batch_mean = observation_batch.mean(0)
+        batch_variance = observation_batch.var(0)
+        batch_count = observation_batch.shape[0]
+        mean_difference = batch_mean - self.mean
+        total_count = self.count + batch_count
+        self.mean = self.mean + mean_difference * batch_count / total_count
+        self.variance = (self.variance * self.count + batch_variance * batch_count
+                         + mean_difference ** 2 * self.count * batch_count / total_count) / total_count
+        self.count = total_count
+
+    def __call__(self, observation):
+        """Standardize observation(s) with the current statistics and clip to [-10, 10].
+
+        Args:
+            observation: np.ndarray, shape (observation_dim,) or (batch_size, observation_dim).
+
+        Returns:
+            np.ndarray with the same shape as the input.
+        """
+        standard_deviation = np.maximum(np.sqrt(self.variance + 1e-8), self.minimum_std)
+        standardized = (observation - self.mean) / standard_deviation
+        return np.clip(standardized, -10.0, 10.0)
 
 
 def build_mlp(input_size, output_size, hidden_size):
@@ -97,22 +140,26 @@ class RolloutBuffer:
         """Create empty lists for observations, actions, log_probs, rewards, dones and values."""
         self.observations, self.actions, self.log_probs = [], [], []
         self.rewards, self.dones, self.values = [], [], []
+        self.executed_actions = []
 
-    def add(self, observation, action, log_prob, reward, done, value):
+    def add(self, observation, action, log_prob, reward, done, value, executed_action=None):
         """Append one transition.
 
         Args:
             observation: np.ndarray. Raw (un-normalized) observation the action was taken from.
-            action: np.ndarray. The action the update trains on: the unclipped sampled action, or
-                (train.py --update_action executed) the CBF-filtered action that was executed.
-            log_prob: float. Log-probability of that action under the behaviour policy.
+            action: np.ndarray. Unclipped sampled action.
+            log_prob: float. Log-probability of the action under the behaviour policy.
             reward: float. Reward received.
             done: bool. True if the episode ended (terminated or truncated) after this step.
             value: float. Critic estimate V(observation).
+            executed_action: np.ndarray or None. Action actually executed after safety filtering
+                (policy units); defaults to the sampled action (clipped to [-1, 1]).
 
         Returns:
             None.
         """
+        self.executed_actions.append(np.clip(action, -1.0, 1.0) if executed_action is None
+                                     else executed_action)
         self.observations.append(observation)
         self.actions.append(action)
         self.log_probs.append(log_prob)
@@ -124,25 +171,48 @@ class RolloutBuffer:
 class PPOAgent:
     """PPO agent: acting, value estimation, update, and checkpointing."""
 
-    def __init__(self, observation_dim, action_dim, config: PPOConfig = None, observation_layout=None):
+    def __init__(self, observation_dim, action_dim, config: PPOConfig = None):
         """Args:
             observation_dim: int. Size of the observation vector.
             action_dim: int. Size of the action vector.
             config: PPOConfig or None (defaults).
-            observation_layout: dict or None. env.observation_layout; enables the masked
-                obstacle-slot normalization (see src/normalization.py).
         """
         self.config = config or PPOConfig()
-        self.observation_dim = observation_dim
-        self.action_dim = action_dim
         self.actor_critic = ActorCritic(observation_dim, action_dim, self.config.hidden_size)
         self.policy_parameters = (list(self.actor_critic.policy_net.parameters())
                                   + [self.actor_critic.log_std])
         self.value_parameters = list(self.actor_critic.value_net.parameters())
         self.optimizer = torch.optim.Adam(self.actor_critic.parameters(),
                                           lr=self.config.learning_rate)
-        self.observation_normalizer = ObservationNormalizer(observation_dim, layout=observation_layout,
-                                                            std_floor=self.config.std_floor)
+        self.observation_normalizer = RunningNormalizer(observation_dim)
+        # 1 = feed this observation entry to the networks, 0 = hide it (see set_observation_mask).
+        self.observation_mask = np.ones(observation_dim)
+
+    def set_observation_mask(self, mask):
+        """Hide observation entries the policy never saw varying during training.
+
+        A policy trained on environments with at most 2 obstacles never sees obstacle slots 3-5
+        change, so their first-layer weights stay at their random initialisation. Masking those
+        entries (after normalisation) makes evaluation in denser environments well defined: the
+        policy simply keeps using the 2 nearest obstacles.
+
+        Args:
+            mask: array-like of 0/1, shape (observation_dim,).
+
+        Returns:
+            None. Stored in the agent and in saved checkpoints.
+        """
+        self.observation_mask = np.asarray(mask, dtype=np.float64)
+
+    def set_learning_rate(self, learning_rate):
+        """Args:
+            learning_rate: float. New Adam step size (used for linear annealing).
+
+        Returns:
+            None.
+        """
+        for parameter_group in self.optimizer.param_groups:
+            parameter_group["lr"] = learning_rate
 
     # ------------------------------------------------------------- acting
     def _to_normalized_tensor(self, observation):
@@ -153,7 +223,7 @@ class PPOAgent:
             torch.Tensor (float32), normalized with the current running statistics.
         """
         normalized = self.observation_normalizer(np.asarray(observation, dtype=np.float64))
-        return torch.as_tensor(normalized, dtype=torch.float32)
+        return torch.as_tensor(normalized * self.observation_mask, dtype=torch.float32)
 
     @torch.no_grad()
     def select_action(self, observation, deterministic=False):
@@ -176,20 +246,6 @@ class PPOAgent:
         return action.numpy(), log_prob, value
 
     @torch.no_grad()
-    def log_prob_of(self, observation, action):
-        """Log-probability of a given action (e.g. the CBF-filtered, executed one) under the policy.
-
-        Args:
-            observation: np.ndarray, shape (observation_dim,). Raw observation.
-            action: np.ndarray, shape (action_dim,). Action in the policy's (unclipped) action space.
-
-        Returns:
-            float. Sum over action dimensions of the Gaussian log-density.
-        """
-        distribution = self.actor_critic.action_distribution(self._to_normalized_tensor(observation))
-        return float(distribution.log_prob(torch.as_tensor(action, dtype=torch.float32)).sum())
-
-    @torch.no_grad()
     def estimate_value(self, observation):
         """Args:
             observation: np.ndarray, shape (observation_dim,). Raw observation.
@@ -200,7 +256,7 @@ class PPOAgent:
         return float(self.actor_critic.value_net(self._to_normalized_tensor(observation)))
 
     # ------------------------------------------------------------- update
-    def update(self, buffer: RolloutBuffer, last_value: float, learning_rate: float = None):
+    def update(self, buffer: RolloutBuffer, last_value: float):
         """Run PPO on one rollout: compute GAE advantages, then several clipped-loss epochs.
 
         Observations are normalized with the statistics that were frozen during the rollout;
@@ -210,26 +266,19 @@ class PPOAgent:
             buffer: RolloutBuffer holding the rollout (num_steps transitions).
             last_value: float. Critic estimate of the observation after the last step
                 (used to bootstrap; ignored if the last step ended an episode).
-            learning_rate: float or None. Step size for this update (LR annealing); None keeps
-                the current one.
 
         Returns:
             dict with the mean over all minibatches and epochs of
                 "policy_loss": PPO clipped surrogate loss,
                 "value_loss": critic mean squared error against the GAE returns,
                 "entropy": policy entropy (sum over action dimensions),
-                "approx_kl": mean of (ratio - 1) - log(ratio) (low-variance, non-negative KL
-                    estimator), how far the policy moved,
+                "approx_kl": mean (old_log_prob - new_log_prob), how far the policy moved,
                 "clip_fraction": fraction of samples whose probability ratio was clipped,
                 "policy_std": mean standard deviation of the Gaussian policy,
-                "learning_rate": step size used,
-                "epochs_completed": passes over the rollout before the KL early stop (fractional),
-                "kl_early_stop": 1.0 if the target-KL early stop fired, else 0.0.
+                "epochs_run": number of epochs actually run (fewer than update_epochs when the
+                    target_kl early stop triggered).
         """
         config = self.config
-        if learning_rate is not None:
-            for parameter_group in self.optimizer.param_groups:
-                parameter_group["lr"] = learning_rate
         raw_observations = np.asarray(buffer.observations, dtype=np.float64)
         rewards = np.asarray(buffer.rewards, dtype=np.float64)
         dones = np.asarray(buffer.dones, dtype=np.float64)
@@ -247,7 +296,9 @@ class PPOAgent:
             advantages[step_index] = running_advantage
         returns = advantages + values
 
-        observations = torch.as_tensor(self.observation_normalizer(raw_observations), dtype=torch.float32)
+        observations = torch.as_tensor(self.observation_normalizer(raw_observations) * self.observation_mask,
+                                       dtype=torch.float32)
+        executed_actions = torch.as_tensor(np.asarray(buffer.executed_actions), dtype=torch.float32)
         actions = torch.as_tensor(np.asarray(buffer.actions), dtype=torch.float32)
         old_log_probs = torch.as_tensor(buffer.log_probs, dtype=torch.float32)
         normalized_advantages = torch.as_tensor(
@@ -256,22 +307,16 @@ class PPOAgent:
 
         loss_history = {"policy_loss": [], "value_loss": [], "entropy": [],
                         "approx_kl": [], "clip_fraction": []}
-        minibatches_per_epoch = int(np.ceil(num_steps / config.minibatch_size))
-        minibatches_done = 0
-        stopped_early = False
+        epochs_run = 0
         for _epoch in range(config.update_epochs):
+            epochs_run += 1
+            epoch_kl_values = []
             shuffled_indices = torch.randperm(num_steps)
             for start_index in range(0, num_steps, config.minibatch_size):
                 batch_indices = shuffled_indices[start_index:start_index + config.minibatch_size]
                 distribution = self.actor_critic.action_distribution(observations[batch_indices])
                 new_log_probs = distribution.log_prob(actions[batch_indices]).sum(-1)
-                log_ratio = new_log_probs - old_log_probs[batch_indices]
-                probability_ratio = log_ratio.exp()
-                with torch.no_grad():
-                    approx_kl = ((probability_ratio - 1.0) - log_ratio).mean().item()
-                if config.target_kl is not None and approx_kl > config.kl_stop_factor * config.target_kl:
-                    stopped_early = True   # skip this step: the policy already moved far enough
-                    break
+                probability_ratio = (new_log_probs - old_log_probs[batch_indices]).exp()
                 batch_advantages = normalized_advantages[batch_indices]
                 policy_loss = -torch.min(
                     probability_ratio * batch_advantages,
@@ -282,6 +327,9 @@ class PPOAgent:
                 entropy = distribution.entropy().sum(-1).mean()
                 total_loss = (policy_loss + config.value_loss_coef * value_loss
                               - config.entropy_coef * entropy)
+                if config.filter_imitation_coef > 0.0:
+                    imitation_loss = ((distribution.mean - executed_actions[batch_indices]) ** 2).sum(-1).mean()
+                    total_loss = total_loss + config.filter_imitation_coef * imitation_loss
                 self.optimizer.zero_grad()
                 total_loss.backward()
                 # Clip policy and value gradients SEPARATELY: the value loss is much larger than the
@@ -292,25 +340,23 @@ class PPOAgent:
                 loss_history["policy_loss"].append(policy_loss.item())
                 loss_history["value_loss"].append(value_loss.item())
                 loss_history["entropy"].append(entropy.item())
-                loss_history["approx_kl"].append(approx_kl)
+                batch_kl = (old_log_probs[batch_indices] - new_log_probs).mean().item()
+                epoch_kl_values.append(batch_kl)
+                loss_history["approx_kl"].append(batch_kl)
                 loss_history["clip_fraction"].append(
                     ((probability_ratio - 1.0).abs() > config.clip_range).float().mean().item())
-                minibatches_done += 1
-            if stopped_early:
-                break
+            if config.target_kl is not None and np.mean(epoch_kl_values) > 1.5 * config.target_kl:
+                break  # the policy already moved far enough from the behaviour policy
 
         self.observation_normalizer.update(raw_observations)
-        mean_stats = {name: float(np.mean(values)) if values else float("nan")
-                      for name, values in loss_history.items()}
+        mean_stats = {name: float(np.mean(values)) for name, values in loss_history.items()}
         mean_stats["policy_std"] = float(self.actor_critic.log_std.exp().mean().item())
-        mean_stats["learning_rate"] = float(self.optimizer.param_groups[0]["lr"])
-        mean_stats["epochs_completed"] = minibatches_done / minibatches_per_epoch
-        mean_stats["kl_early_stop"] = float(stopped_early)
+        mean_stats["epochs_run"] = float(epochs_run)
         return mean_stats
 
     # ----------------------------------------------------------- save/load
     def save(self, path, env_config=None, metadata=None):
-        """Save network weights, observation statistics, PPO config and (optionally) the env config.
+        """Save network weights, observation statistics and (optionally) the env config.
 
         Args:
             path: str. Output file path (.pt).
@@ -322,14 +368,16 @@ class PPOAgent:
             None.
         """
         torch.save({"actor_critic": self.actor_critic.state_dict(),
-                    "normalizer": self.observation_normalizer.state_dict(),
-                    "ppo_config": asdict(self.config),
+                    "normalizer": (self.observation_normalizer.mean,
+                                   self.observation_normalizer.variance,
+                                   self.observation_normalizer.count),
+                    "observation_mask": self.observation_mask,
                     "env_config": env_config,
                     "metadata": metadata or {}}, path)
 
     @classmethod
     def load(cls, path, observation_dim, action_dim):
-        """Load an agent saved with save() (also checkpoints from before the normalizer change).
+        """Load an agent saved with save().
 
         Args:
             path: str. Checkpoint file path.
@@ -341,10 +389,10 @@ class PPOAgent:
             env_config: dict or None. The stored environment configuration.
         """
         checkpoint = torch.load(path, weights_only=False)
-        stored_ppo = checkpoint.get("ppo_config") or {}
-        known_fields = {field.name for field in fields(PPOConfig)}
-        config = PPOConfig(**{key: value for key, value in stored_ppo.items() if key in known_fields})
-        agent = cls(observation_dim, action_dim, config)
+        agent = cls(observation_dim, action_dim)
         agent.actor_critic.load_state_dict(checkpoint["actor_critic"])
-        agent.observation_normalizer = ObservationNormalizer.from_state_dict(checkpoint["normalizer"])
+        (agent.observation_normalizer.mean,
+         agent.observation_normalizer.variance,
+         agent.observation_normalizer.count) = checkpoint["normalizer"]
+        agent.observation_mask = np.asarray(checkpoint.get("observation_mask", np.ones(observation_dim)))
         return agent, checkpoint.get("env_config")

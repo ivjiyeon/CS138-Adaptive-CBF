@@ -2,3 +2,5 @@ numpy
 matplotlib
 gymnasium
 torch
+pandas
+scipy
