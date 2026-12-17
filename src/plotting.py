@@ -156,7 +156,12 @@ def method_color(method_name):
     Returns:
         RGBA tuple. A stable color so the same method looks identical in every figure.
     """
-    fixed_colors = {"sparse_only": "tab:orange", "curriculum": "tab:blue"}  # same as the protocol bars
+    fixed_colors = {
+        "cbf": "tab:orange",
+        "cbf_adaptive": "tab:blue",
+        "sparse_only": "tab:orange",
+        "curriculum": "tab:blue",
+    }  # same as the protocol bars
     if method_name in fixed_colors:
         return matplotlib.colors.to_rgba(fixed_colors[method_name])
     colormap = plt.get_cmap("tab10")
