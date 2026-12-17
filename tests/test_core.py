@@ -31,6 +31,33 @@ class AgentMaskTests(unittest.TestCase):
         np.testing.assert_allclose(action_a, action_b)
 
 
+class ReportTests(unittest.TestCase):
+    def test_experiments_report_contains_tables_and_differences(self):
+        """The experiments report is built from final-evaluation rows of several seeds."""
+        from src.report import build_experiments_report
+        metric_names = ["violation_rate", "near_obstacle_share", "violation_rate_near", "episode_violation_rate",
+                        "violation_magnitude", "intervention_magnitude", "collision_rate", "goal_rate",
+                        "timeout_rate", "safe_success", "path_efficiency"]
+        random_generator = np.random.default_rng(0)
+
+        def synthetic_rows(base_value):
+            rows = []
+            for category in ALL_CATEGORIES:
+                for filter_state in ("off", "on"):
+                    row = {"category": category.name, "split": "heldout" if category.name.startswith("heldout")
+                           else "seen", "filter": filter_state}
+                    row.update({name: base_value + 0.02 * random_generator.normal() for name in metric_names})
+                    rows.append(row)
+            return rows
+
+        runs_by_method = {"cbf": [{"seed": f"seed{i}", "final_rows": synthetic_rows(0.5)} for i in range(3)],
+                          "cbf_adaptive": [{"seed": f"seed{i}", "final_rows": synthetic_rows(0.6)} for i in range(3)]}
+        report = "\n".join(build_experiments_report(runs_by_method, "does_not_exist", 2))
+        self.assertIn("## 2. Difference to the reference", report)
+        self.assertIn("CBF-RL + adaptive curriculum", report)
+        self.assertIn("p=", report)
+
+
 class WarmStartTests(unittest.TestCase):
     def test_initialize_from_checkpoint_copies_weights_and_caps_the_count(self):
         """Stage 2 of the protocol starts from the stage-1 weights and observation statistics."""

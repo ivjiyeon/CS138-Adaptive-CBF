@@ -162,7 +162,7 @@ if [ "${SKIP_PLOTS}" = 0 ]; then
         else
             run_step "comparison plots for ${dimension_dir}" "${PYTHON}" -m src.plotting \
                 --runs_dir "${parent_dir}" --space_dim "${space_dim}" \
-                --results_dir "${dimension_results_dir}"
+                --results_dir "${dimension_results_dir}" --final_episodes "${EPISODES}"
         fi
     done <<EOF
 ${dimension_dirs}

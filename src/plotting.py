@@ -7,14 +7,17 @@ Used by evaluate.py (per-run report), run_protocol.py (protocol figure) and as a
     # writes  results/experiments/dim2/   (mirrors the runs folder, see src/paths.py)
 
 Files written for a dim<D> results folder:
-    learning_curves.png           safe success / collision / violation rate vs. training steps
-    heldout_generalization.png    final performance on each never-trained-on category
+    learning_curve_training.png   safe success / collision / violation rate on the TRAINING categories vs. steps
+    rate_figures.png              final-evaluation safe success and collision rate per category (CBF filter OFF)
+    rewards.png                   total reward per step (task + CBF terms) vs. training steps
+    heldout_generalization.png    final performance on each never-trained-on category (200-episode evaluation)
     curriculum_behavior.png       sampling probabilities and per-category violation rate over time
     filter_gap.png                policy with CBF filter on vs. off
     safety_vs_efficiency.png      safe success vs. path efficiency / goal rate
     training_losses.png           PPO policy / value loss, entropy, KL, clip fraction, rewards
     evaluation_losses.png         critic loss, episode return and CBF penalty
     summary.csv                   final mean +- std of the main metrics per method
+    experiments_report.md         Markdown report (tables, differences, p-values), see src/report.py
 
 Per-run evaluation report (plot_evaluation / write_latex_table) and the protocol comparison
 (plot_protocol_comparison) are written by evaluate.py and run_protocol.py.
@@ -37,13 +40,15 @@ from src.paths import results_directory_for
 METHOD_ORDER = ["rl", "cbf", "cbf_fixed", "cbf_adaptive", "cbf_adaptive_pref", "sparse_only", "curriculum"]
 METHOD_LABELS = {
     "rl": "Standard RL",
-    "cbf": "CBF-RL (uniform sampling)",
+    "cbf": "CBF-RL",
     "cbf_fixed": "CBF-RL + fixed curriculum",
     "cbf_adaptive": "CBF-RL + adaptive curriculum",
     "cbf_adaptive_pref": "CBF-RL + adaptive curriculum + adaptive safety",
     "sparse_only": "Stage 1: sparse only",
     "curriculum": "Stage 2: + adaptive curriculum (continued from stage 1)",
 }
+# Methods drawn in the comparison figures unless --methods says otherwise.
+DEFAULT_GRAPH_METHODS = ("cbf", "cbf_adaptive")
 SUMMARY_METRICS = ("safe_success", "collision_rate", "goal_rate",
                    "violation_rate", "violation_magnitude", "path_efficiency")
 FINAL_EVALUATION_METRICS = ("violation_rate", "violation_magnitude", "intervention_magnitude",
@@ -247,11 +252,11 @@ def final_group_mean(final_rows, split, filter_state, metric_name):
 
 # ====================================================================== plot 1
 def plot_learning_curves(runs_by_method, space_dim, results_dir):
-    """Learning curves: safe success, collision rate and CBF violation rate vs. training steps.
+    """Learning curves on the TRAINING categories: safe success, collision rate, CBF violation rate.
 
-    Top row = training categories (seen), bottom row = held-out categories. Lines are the
-    mean over seeds, shaded bands are +-1 standard deviation. All values come from the
-    UNFILTERED policy evaluated during training.
+    Lines are the mean over seeds, shaded bands are +-1 standard deviation. Values come from the
+    UNFILTERED policy evaluated periodically during training on the categories it is trained on
+    (the "seen" columns of metrics.csv). Held-out categories are shown in heldout_generalization.png.
 
     Args:
         runs_by_method: output of discover_runs.
@@ -259,41 +264,62 @@ def plot_learning_curves(runs_by_method, space_dim, results_dir):
         results_dir: str. Output folder.
 
     Returns:
-        str. Path of the saved figure.
+        str. Path of the saved figure (learning_curve_training.png).
     """
     metric_panels = [("safe_success", "Safe success rate"),
                      ("collision_rate", "Collision rate"),
                      ("violation_rate", "CBF violation rate")]
-    split_rows = [("seen", "seen (training) categories"), ("heldout", "held-out categories")]
-    figure, axes = plt.subplots(len(split_rows), len(metric_panels), figsize=(15, 8), sharex=True)
-
-    for row_index, (split_prefix, split_title) in enumerate(split_rows):
-        for column_index, (metric_name, metric_title) in enumerate(metric_panels):
-            axis = axes[row_index, column_index]
-            for method_name, run_list in runs_by_method.items():
-                training_steps, values = stack_over_seeds(run_list, f"{split_prefix}_{metric_name}")
-                mean_values, std_values = values.mean(axis=0), values.std(axis=0)
-                axis.plot(training_steps, mean_values, color=method_color(method_name),
-                          label=method_label(method_name), linewidth=2)
-                axis.fill_between(training_steps, mean_values - std_values, mean_values + std_values,
-                                  color=method_color(method_name), alpha=0.2)
-            axis.set_title(f"{metric_title} - {split_title}")
-            axis.set_ylim(-0.02, 1.02)
-            axis.grid(alpha=0.3)
-            format_steps_axis(axis)
-            if row_index == len(split_rows) - 1:
-                axis.set_xlabel("training environment steps")
-    axes[0, 0].legend(fontsize=8, loc="best")
-    figure.suptitle(f"Learning curves ({space_dim}D, unfiltered policy, mean +- std over seeds)")
+    figure, axes = plt.subplots(1, len(metric_panels), figsize=(15, 4.6), sharex=True)
+    for axis, (metric_name, metric_title) in zip(axes, metric_panels):
+        for method_name, run_list in runs_by_method.items():
+            training_steps, values = stack_over_seeds(run_list, f"seen_{metric_name}")
+            mean_values, std_values = values.mean(axis=0), values.std(axis=0)
+            axis.plot(training_steps, mean_values, color=method_color(method_name),
+                      label=method_label(method_name), linewidth=2)
+            axis.fill_between(training_steps, mean_values - std_values, mean_values + std_values,
+                              color=method_color(method_name), alpha=0.2)
+        axis.set_title(f"{metric_title} - training categories")
+        axis.set_ylim(-0.02, 1.02)
+        axis.grid(alpha=0.3)
+        format_steps_axis(axis)
+        axis.set_xlabel("training environment steps")
+    axes[0].legend(fontsize=8, loc="best")
+    figure.suptitle(f"Learning curves on the training categories ({space_dim}D, unfiltered policy, "
+                    f"mean +- std over seeds)")
     figure.tight_layout()
-    return save_figure(figure, results_dir, "learning_curves.png")
+    return save_figure(figure, results_dir, "learning_curve_training.png")
 
 
 # ====================================================================== plot 2
-def plot_heldout_generalization(runs_by_method, space_dim, results_dir):
-    """Grouped bars: final safe success and violation rate on each held-out category.
+def final_values_per_seed(run_list, category_name, filter_state, metric_name):
+    """One final-evaluation value per seed for a (category, filter) cell.
 
-    Uses the last evaluation row of metrics.csv (unfiltered policy). Error bars are the
+    Args:
+        run_list: list of run dicts from discover_runs for one method.
+        category_name: str. Category name, e.g. "heldout_big".
+        filter_state: str. "off" (raw policy action executed) or "on" (CBF filter executed too).
+        metric_name: str. One of FINAL_EVALUATION_METRICS.
+
+    Returns:
+        np.ndarray, shape (num_seeds_with_final_evaluation,). Values of the seeds that have a
+        final_evaluation.csv (empty if none has).
+    """
+    values = []
+    for run in run_list:
+        if not run["final_rows"]:
+            continue
+        for row in run["final_rows"]:
+            if row["category"] == category_name and row["filter"] == filter_state:
+                values.append(row[metric_name])
+    return np.array(values, dtype=float)
+
+
+def plot_heldout_generalization(runs_by_method, space_dim, results_dir):
+    """Grouped bars: safe success and CBF violation rate on each held-out category (filter off).
+
+    Uses final_evaluation.csv (many episodes per category on fixed layouts, raw policy action) when
+    every run has one. Otherwise it falls back to the LAST periodic evaluation of metrics.csv, which
+    only uses a few episodes per category and is therefore much noisier. Error bars are the
     standard deviation over seeds.
 
     Args:
@@ -307,6 +333,7 @@ def plot_heldout_generalization(runs_by_method, space_dim, results_dir):
     category_names = [category.name for category in HELD_OUT_CATEGORIES]
     metric_panels = [("safe_success", "Safe success rate (higher is better)"),
                      ("violation_rate", "CBF violation rate (lower is better)")]
+    use_final_evaluation = all(run["final_rows"] for run_list in runs_by_method.values() for run in run_list)
     figure, axes = plt.subplots(1, len(metric_panels), figsize=(14, 5))
     num_methods = len(runs_by_method)
     bar_width = 0.8 / num_methods
@@ -315,7 +342,10 @@ def plot_heldout_generalization(runs_by_method, space_dim, results_dir):
         for method_index, (method_name, run_list) in enumerate(runs_by_method.items()):
             means, stds = [], []
             for category_name in category_names:
-                final_values = [run["metrics"][f"{metric_name}_{category_name}"][-1] for run in run_list]
+                if use_final_evaluation:
+                    final_values = final_values_per_seed(run_list, category_name, "off", metric_name)
+                else:
+                    final_values = [run["metrics"][f"{metric_name}_{category_name}"][-1] for run in run_list]
                 means.append(np.mean(final_values))
                 stds.append(np.std(final_values))
             positions = np.arange(len(category_names)) + (method_index - (num_methods - 1) / 2) * bar_width
@@ -324,12 +354,111 @@ def plot_heldout_generalization(runs_by_method, space_dim, results_dir):
         axis.set_xticks(np.arange(len(category_names)))
         axis.set_xticklabels(category_names)
         axis.set_title(metric_title)
-        axis.set_ylim(0, 1.05)
+        if metric_name == "safe_success":
+            axis.set_ylim(0, 1.05)
+        else:  # violation rates are small: scale the axis to the data
+            axis.set_ylim(0, max(0.1, 1.4 * max(bar.get_height() + 0.04 for bar in axis.patches)))
         axis.grid(axis="y", alpha=0.3)
     axes[0].legend(fontsize=8, loc="best")
-    figure.suptitle(f"Generalization to held-out environments ({space_dim}D, final evaluation)")
+    source = ("final evaluation, 200 episodes per category, filter off" if use_final_evaluation
+              else "last periodic evaluation (few episodes, noisy)")
+    figure.suptitle(f"Generalization to held-out environments ({space_dim}D, {source}; mean +- std over seeds)")
     figure.tight_layout()
     return save_figure(figure, results_dir, "heldout_generalization.png")
+
+
+def plot_rate_figures(runs_by_method, space_dim, results_dir):
+    """Final-evaluation safe success and collision rate per category with the CBF filter OFF.
+
+    Columns: safe success rate, collision rate. Bars: one per method; error bars are the standard
+    deviation over seeds; held-out categories are shaded gray.
+
+    Args:
+        runs_by_method: output of discover_runs.
+        space_dim: int. Used in the title.
+        results_dir: str. Output folder.
+
+    Returns:
+        str or None. Path of rate_figures.png, or None if no run has a final_evaluation.csv.
+    """
+    if not any(run["final_rows"] for run_list in runs_by_method.values() for run in run_list):
+        print("No final_evaluation.csv found; skipping rate_figures.png.")
+        return None
+    category_names = [category.name for category in ALL_CATEGORIES]
+    metric_panels = [("safe_success", "Safe success rate (higher is better)"),
+                     ("collision_rate", "Collision rate (lower is better)")]
+    figure, axes = plt.subplots(1, len(metric_panels), figsize=(15, 4.6), squeeze=False)
+    num_methods = len(runs_by_method)
+    bar_width = 0.8 / num_methods
+    filter_state = "off"
+    for column_index, (metric_name, metric_title) in enumerate(metric_panels):
+        axis = axes[0, column_index]
+        for method_index, (method_name, run_list) in enumerate(runs_by_method.items()):
+            means = [np.nanmean(final_values_per_seed(run_list, name, filter_state, metric_name))
+                     for name in category_names]
+            stds = [np.nanstd(final_values_per_seed(run_list, name, filter_state, metric_name))
+                    for name in category_names]
+            positions = np.arange(len(category_names)) + (method_index - (num_methods - 1) / 2) * bar_width
+            axis.bar(positions, means, bar_width, yerr=stds, capsize=2, color=method_color(method_name),
+                     label=method_label(method_name))
+        for position, name in enumerate(category_names):
+            if name.startswith("heldout"):
+                axis.axvspan(position - 0.5, position + 0.5, color="gray", alpha=0.12)
+        axis.set_xticks(np.arange(len(category_names)))
+        axis.set_xticklabels(category_names, rotation=30, ha="right", fontsize=8)
+        axis.set_title(f"{metric_title}\nCBF filter OFF", fontsize=10)
+        if metric_name == "safe_success":
+            axis.set_ylim(0, 1.05)
+        else:
+            axis.set_ylim(0, max(0.05, 1.3 * max(bar.get_height() + 0.03 for bar in axis.patches
+                                                  if bar.get_width() < 1.0)))
+        axis.grid(axis="y", alpha=0.3)
+    axes[0, 0].legend(fontsize=8, loc="upper right")
+    figure.suptitle(f"Final evaluation rates ({space_dim}D, mean +- std over seeds; "
+                    f"gray = held-out categories, never trained on)")
+    figure.tight_layout()
+    return save_figure(figure, results_dir, "rate_figures.png")
+
+
+def plot_rewards(runs_by_method, space_dim, results_dir, smoothing_window=5):
+    """One combined graph of the total reward per step (task + CBF terms) during training.
+
+    mean_step_reward of train_losses.csv is the average reward of every environment step of a PPO
+    rollout, i.e. exactly what the agent maximizes (task reward + cbf_reward_weight * CBF reward
+    [+ preference reward]). Lines are the mean over seeds, bands +-1 standard deviation.
+
+    Args:
+        runs_by_method: output of discover_runs.
+        space_dim: int. Used in the title.
+        results_dir: str. Output folder.
+        smoothing_window: int. Moving-average window in PPO updates.
+
+    Returns:
+        str or None. Path of rewards.png, or None if no run has a train_losses.csv.
+    """
+    methods_with_losses = {name: [run for run in run_list if run["train_losses"]]
+                           for name, run_list in runs_by_method.items()}
+    methods_with_losses = {name: run_list for name, run_list in methods_with_losses.items() if run_list}
+    if not methods_with_losses:
+        print("No train_losses.csv found; skipping rewards.png.")
+        return None
+    figure, axis = plt.subplots(figsize=(9, 5))
+    for method_name, run_list in methods_with_losses.items():
+        training_steps, values = stack_training_losses(run_list, "mean_step_reward", smoothing_window)
+        mean_values, std_values = values.mean(axis=0), values.std(axis=0)
+        axis.plot(training_steps, mean_values, color=method_color(method_name),
+                  label=method_label(method_name), linewidth=2)
+        axis.fill_between(training_steps, mean_values - std_values, mean_values + std_values,
+                          color=method_color(method_name), alpha=0.2)
+    axis.set_xlabel("training environment steps")
+    axis.set_ylabel("total reward per step (task + CBF terms)")
+    axis.set_title(f"Total training reward ({space_dim}D, mean +- std over seeds, "
+                   f"moving average over {smoothing_window} updates)", fontsize=10)
+    axis.grid(alpha=0.3)
+    axis.legend(fontsize=8, loc="best")
+    format_steps_axis(axis)
+    figure.tight_layout()
+    return save_figure(figure, results_dir, "rewards.png")
 
 
 # ====================================================================== plot 3
@@ -875,30 +1004,36 @@ def plot_protocol_comparison(results, space_dim, results_dir):
     return save_figure(figure, results_dir, "protocol_comparison.png")
 
 
-def make_all_plots(runs_dir, space_dim, results_dir, method_names=None):
-    """Load every run of one dimension and write all figures and the summary table.
+def make_all_plots(runs_dir, space_dim, results_dir, method_names=None, write_report=True, final_episodes=200):
+    """Load every run of one dimension and write all figures, the summary table and the report.
 
     Args:
         runs_dir: str. Folder containing dim2/, dim3/ (each with <method>/seed*/).
         space_dim: int. 2 or 3.
         results_dir: str. Output folder (created if needed).
-        method_names: optional iterable of method names to include. When provided, only
-            those directories under runs_dir/dim<space_dim>/ are discovered.
+        method_names: optional iterable of method names to include. None = DEFAULT_GRAPH_METHODS
+            (CBF-RL and CBF-RL + adaptive curriculum); if none of them exists in runs_dir (for example
+            the protocol folders), every method found is used. Pass explicit names to choose others,
+            e.g. ("rl", "cbf", "cbf_adaptive", "cbf_adaptive_pref").
+        write_report: bool. Also write experiments_report.md (the protocol writes its own report).
+        final_episodes: int. Episodes per category of the final evaluation, only quoted in the report.
 
     Returns:
         list[str]. Paths of the saved files (empty if no run was found).
     """
     warnings.filterwarnings("ignore", category=RuntimeWarning)  # all-NaN means are expected early on
-    runs_by_method = discover_runs(runs_dir, space_dim, method_names=method_names)
+    runs_by_method = discover_runs(runs_dir, space_dim, method_names=method_names or DEFAULT_GRAPH_METHODS)
+    if not runs_by_method and method_names is None:
+        runs_by_method = discover_runs(runs_dir, space_dim)
     if not runs_by_method:
         print(f"No runs found in {runs_dir}/dim{space_dim}/*/seed*/metrics.csv")
         return []
     print("Found runs:", {method: len(run_list) for method, run_list in runs_by_method.items()})
 
     saved_paths = []
-    plot_functions = (plot_learning_curves, plot_heldout_generalization, plot_curriculum_behavior,
-                      plot_filter_gap, plot_safety_vs_efficiency, plot_training_losses,
-                      plot_evaluation_losses)
+    plot_functions = (plot_learning_curves, plot_rate_figures, plot_rewards, plot_heldout_generalization,
+                      plot_curriculum_behavior, plot_filter_gap, plot_safety_vs_efficiency,
+                      plot_training_losses, plot_evaluation_losses)
     for plot_function in plot_functions:
         saved_path = plot_function(runs_by_method, space_dim, results_dir)
         if saved_path:
@@ -907,6 +1042,12 @@ def make_all_plots(runs_dir, space_dim, results_dir, method_names=None):
     summary_path = write_summary_csv(runs_by_method, space_dim, results_dir)
     saved_paths.append(summary_path)
     print("saved", summary_path)
+    if write_report:
+        from src.report import write_experiments_report  # imported here: report.py imports this module
+        report_path = write_experiments_report(runs_by_method, runs_dir, space_dim, results_dir, final_episodes)
+        if report_path:
+            saved_paths.append(report_path)
+            print("saved", report_path)
     return saved_paths
 
 
@@ -925,10 +1066,16 @@ def main():
     parser.add_argument("--space_dim", type=int, default=2, choices=[2, 3])
     parser.add_argument("--results_dir", default=None,
                         help="where figures are saved (default: mirror of <runs_dir>/dim<D> under results/)")
+    parser.add_argument("--methods", nargs="+", default=None,
+                        help="methods to draw (default: cbf cbf_adaptive); the first one is the reference of the "
+                             "report, e.g. --methods rl cbf cbf_adaptive cbf_adaptive_pref")
+    parser.add_argument("--final_episodes", type=int, default=200,
+                        help="episodes per category used by the final evaluation (only quoted in the report)")
     arguments = parser.parse_args()
     results_dir = arguments.results_dir or results_directory_for(
         os.path.join(arguments.runs_dir, f"dim{arguments.space_dim}"))
-    if not make_all_plots(arguments.runs_dir, arguments.space_dim, results_dir):
+    if not make_all_plots(arguments.runs_dir, arguments.space_dim, results_dir, method_names=arguments.methods,
+                          final_episodes=arguments.final_episodes):
         raise SystemExit(1)
 
 

@@ -1,4 +1,4 @@
-"""Configuration: environment parameters and environment categories.
+"""Configuration: PPO hyperparameters, environment parameters, and categories.
 
 This module only holds plain data (dataclasses and lists); it has no logic, so every
 other module can import it without circular dependencies.
@@ -41,6 +41,41 @@ HELD_OUT_CATEGORIES = [
 
 # Index i < len(TRAIN_CATEGORIES) is a training category; larger indices are held-out.
 ALL_CATEGORIES = TRAIN_CATEGORIES + HELD_OUT_CATEGORIES
+
+
+@dataclass
+class PPOConfig:
+    """PPO hyper-parameters.
+
+    Attributes:
+        learning_rate: Adam step size.
+        discount_gamma: Reward discount factor.
+        gae_lambda: Bias/variance trade-off of generalized advantage estimation.
+        clip_range: PPO ratio clipping epsilon.
+        update_epochs: Passes over each rollout per update.
+        minibatch_size: Samples per gradient step.
+        value_loss_coef: Weight of the value-function loss.
+        entropy_coef: Weight of the entropy bonus.
+        max_grad_norm: Gradient-norm clipping threshold.
+        hidden_size: Units per hidden layer of the policy and value networks.
+        target_kl: Stop the remaining epochs of an update once the mean approximate KL of an epoch
+            exceeds 1.5 * target_kl (guards against rare destabilizing updates). None disables it.
+        filter_imitation_coef: Weight of the optional auxiliary loss that pulls the policy mean
+            toward the action the safety filter actually executed (direct corrective supervision,
+            as described in the CBF-RL paper). 0.0 disables it.
+    """
+    learning_rate: float = 3e-4
+    discount_gamma: float = 0.99
+    gae_lambda: float = 0.95
+    clip_range: float = 0.2
+    update_epochs: int = 10
+    minibatch_size: int = 256
+    value_loss_coef: float = 0.5
+    entropy_coef: float = 0.005
+    max_grad_norm: float = 0.5
+    hidden_size: int = 32
+    target_kl: float = 0.03
+    filter_imitation_coef: float = 0.5
 
 
 @dataclass

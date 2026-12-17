@@ -104,7 +104,21 @@ final), 200 evaluation episodes, bootstrap CIs in `analyze_results.py`. Experime
 run and the static/ablation controls were dropped; `--curriculum fixed` and `--filter_imitation_coef 0` remain
 available in `train.py` for one-off runs. Tests: `python -m unittest discover tests`.
 
-## 6. Not validated
-The code was smoke-tested and unit-tested, and the four variants of section 3 were trained for 307k steps
-(1 seed). The full 1-2M-step, multi-seed experiments have NOT been re-run; the defaults (floor 0.10, beta 1,
-imitation 0.5, stall penalty 0.02, 3D obstacle scale 3) are reasoned choices to be validated with them.
+## 6. Reading the 5-seed, 2M-step results (CBF-RL vs CBF-RL + adaptive curriculum)
+
+* **Loss curves are not evidence of over-fitting.** Policy loss drifts to ~0 and value loss rises late because the
+  learning rate is annealed to 0 (KL and clip fraction -> 0) and because the return scale grows as the policy
+  improves (mean step reward 0.04 -> 0.27, squared return scale x40, while value loss only x2.4). Evaluation
+  safe success keeps rising or stays flat in the last 30% of training (slope about +0.05 per 1M steps, seen and
+  held-out). PPO uses fresh on-policy data for every update, so its training losses are not a generalization measure.
+* **Adaptive vs uniform on held-out categories: no significant difference.** Held-out safe success +0.018 (p=0.35),
+  trained-on categories -0.029 (p=0.13), 5 seeds. The old `heldout_generalization.png` used the last periodic
+  evaluation (10 episodes per category), so its bars were very noisy; it now uses the 200-episode final evaluation.
+  The adaptive curriculum's average mix is only mildly different from uniform (sparse 15% vs 20%, narrow 25%).
+  `experiments_report.md` lists every difference with a Welch p-value.
+
+## 7. Not validated
+The code is unit-tested; the plotting/report changes were checked on the 5-seed, 2M-step experiment runs. The
+defaults (floor 0.10, beta 1, imitation 0.5, stall penalty 0.02, 3D obstacle scale 3) are reasoned choices that were
+not tuned. The 2D experiment runs also use settings that differ from the defaults documented above (hidden size 32
+with ReLU, 1000 steps per episode, adaptive curriculum that narrows its focus over training).

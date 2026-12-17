@@ -37,6 +37,7 @@ from src.env import CBFNavEnv
 from src.paths import results_directory_for
 from src.plotting import (make_all_plots, mean_of, metric_values, plot_protocol_comparison,
                           read_final_evaluation_csv, std_of)
+from src.report import format_delta, format_mean_std, markdown_table
 from train import build_argument_parser, train
 
 POLICY_NAMES = ("sparse_only", "curriculum")
@@ -208,53 +209,6 @@ def load_protocol_results(arguments):
         if per_seed_rows:
             results[policy_name] = per_seed_rows
     return results
-
-
-def format_mean_std(values, digits=2):
-    """Format per-seed values as "mean +- std" (just "mean" for a single seed).
-
-    Args:
-        values: np.ndarray. Per-seed values.
-        digits: int. Decimal places.
-
-    Returns:
-        str. "--" if no valid value exists.
-    """
-    mean_value = mean_of(values)
-    if np.isnan(mean_value):
-        return "--"
-    if np.sum(~np.isnan(values)) <= 1:
-        return f"{mean_value:.{digits}f}"
-    return f"{mean_value:.{digits}f} ± {std_of(values):.{digits}f}"
-
-
-def format_delta(first_values, second_values):
-    """Difference of the means of two per-seed arrays, written with a sign.
-
-    Args:
-        first_values: np.ndarray. Per-seed values of the reference.
-        second_values: np.ndarray. Per-seed values of the compared item.
-
-    Returns:
-        str. "second - first" such as "+0.12" or "-0.30"; "--" if either mean is undefined.
-    """
-    difference = mean_of(second_values) - mean_of(first_values)
-    return "--" if np.isnan(difference) else f"{difference:+.2f}"
-
-
-def markdown_table(header, body_rows):
-    """Render a Markdown table.
-
-    Args:
-        header: list[str]. Column titles.
-        body_rows: list[list[str]]. One list of cell strings per table row.
-
-    Returns:
-        list[str]. The table as lines of text.
-    """
-    lines = ["| " + " | ".join(header) + " |", "|" + "|".join(["---"] * len(header)) + "|"]
-    lines += ["| " + " | ".join(cells) + " |" for cells in body_rows]
-    return lines
 
 
 # ====================================================================== report
@@ -468,7 +422,7 @@ def write_report_files(arguments):
     for policy_name in POLICY_NAMES:
         policy_results_dir = os.path.join(results_dir, policy_name)
         make_all_plots(arguments.runs_dir, arguments.space_dim, policy_results_dir,
-                       method_names=(policy_name,))
+                       method_names=(policy_name,), write_report=False)
 
 
 def main():

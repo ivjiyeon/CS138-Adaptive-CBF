@@ -25,8 +25,8 @@ import numpy as np
 import torch
 
 from evaluate import run_episodes
-from src.agent import PPOAgent, PPOConfig, RolloutBuffer
-from src.config import ALL_CATEGORIES, TRAIN_CATEGORIES, EnvConfig
+from src.agent import PPOAgent, RolloutBuffer
+from src.config import ALL_CATEGORIES, TRAIN_CATEGORIES, EnvConfig, PPOConfig
 from src.curriculum import CategoryStatistics, Curriculum
 from src.env import CBFNavEnv
 
