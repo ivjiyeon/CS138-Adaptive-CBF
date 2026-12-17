@@ -33,6 +33,7 @@
 # Set PYTHON=/path/to/python to use a specific interpreter.
 
 set -u
+source .venv/bin/activate
 
 PYTHON="${PYTHON:-python}"
 EPISODES=200
