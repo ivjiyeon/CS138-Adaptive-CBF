@@ -296,7 +296,7 @@ def train(arguments):
             if category_statistics.num_episodes(pool_position) >= arguments.min_episodes_for_estimate:
                 latest_category_metrics[pool_position] = category_statistics.summary(pool_position)
         if all(metrics is not None for metrics in latest_category_metrics):
-            curriculum.update(latest_category_metrics)
+            curriculum.update(latest_category_metrics, training_progress=(update_index + 1) / num_updates)
 
         loss_writer.writerow({"update": update_index + 1, "step": total_env_steps, **update_stats,
                               "learning_rate": agent.optimizer.param_groups[0]["lr"],
@@ -314,6 +314,8 @@ def train(arguments):
                     latest_category_metrics[pool_position] = metrics
 
             log_row = {"step": total_env_steps}
+            if arguments.curriculum == "adaptive":
+                log_row["adaptive_focus_size"] = curriculum.focus_size
             if recent_episode_outcomes:
                 log_row["train_episode_safe_success"] = float(np.mean([outcome[0] for outcome in recent_episode_outcomes]))
                 log_row["train_episode_collision"] = float(np.mean([outcome[1] for outcome in recent_episode_outcomes]))

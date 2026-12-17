@@ -3,8 +3,9 @@
 Modes:
   uniform  - random sampling baseline.
   fixed    - hand-designed schedule: categories unlock easy -> hard; the newest one is sampled more.
-  adaptive - softmax over safety-based difficulty + learning progress, with a hard probability floor
-             per category and smoothing over time (see Curriculum.update).
+  adaptive - gradually narrows focus from all categories to the hardest categories, using a softmax
+             over safety-based difficulty + learning progress while preserving a probability floor
+             for every category.
 
 Why the adaptive mode differs from the first version (see the analysis of results/):
   * scores were normalised by the maximum over categories, so one category always scored 1 even if
@@ -122,25 +123,32 @@ class Curriculum:
         self.learning_progress = np.zeros(num_categories)
         self.success_ema = np.full(num_categories, np.nan)
         self.sampling_probabilities = np.full(num_categories, 1.0 / num_categories)
+        self.focus_size = num_categories
 
-    def update(self, category_metrics):
+    def update(self, category_metrics, training_progress=0.0):
         """Recompute difficulty scores and sampling probabilities. Only active in "adaptive" mode.
 
         score_i = sum_k w_k * clip(metric_k_i / scale_k, 0, 1)  +  progress_weight * progress_i
         progress_i = clip(|EMA_t(success_i) - EMA_{t-1}(success_i)| / 0.05, 0, 1)
-        raw_i = softmax(beta * score)_i, then p_i = floor + (1 - N * floor) * raw_i, and finally
-        p <- smoothing * p_old + (1 - smoothing) * p  (still sums to 1, floor is preserved).
+        The focus narrows from N categories to 1 in N equal training stages. The remaining probability
+        mass after reserving the per-category floor is distributed by softmax over the hardest
+        `focus_size` categories. Probabilities are then smoothed over time.
 
         Args:
             category_metrics: list of dicts (length num_categories) with "violation_rate" (Eq. 7),
                 "violation_magnitude" (Eq. 8), "intervention_magnitude" (Eq. 9) and, optionally,
                 "safe_success" (needed for the learning-progress term).
+            training_progress: float in [0, 1]. Fraction of training completed; determines the
+                current adaptive focus stage.
 
         Returns:
             None. Updates difficulty_scores, learning_progress and sampling_probabilities.
         """
         if self.mode != "adaptive":
             return
+        progress = float(np.clip(training_progress, 0.0, 1.0))
+        completed_stages = min(int(progress * self.num_categories), self.num_categories - 1)
+        self.focus_size = self.num_categories - completed_stages
         metric_matrix = np.array([[metrics["violation_rate"], metrics["violation_magnitude"],
                                    metrics["intervention_magnitude"]] for metrics in category_metrics])
         scaled_metrics = np.clip(metric_matrix / self.metric_scales[None, :], 0.0, 1.0)
@@ -157,10 +165,17 @@ class Curriculum:
                 is_first, 0.0, np.clip(np.abs(self.success_ema - np.nan_to_num(previous_ema)) / 0.05, 0.0, 1.0))
         self.difficulty_scores = difficulty + self.progress_weight * self.learning_progress
 
+        # Randomize exact score ties so category index does not determine the focus.
+        tie_breakers = self.random_generator.random(self.num_categories)
+        ranking = np.lexsort((tie_breakers, self.difficulty_scores))
+        focus_indices = ranking[-self.focus_size:]
+
         # Subtracting the max before exp() keeps the softmax numerically stable.
-        exp_scores = np.exp(self.softmax_beta * (self.difficulty_scores - self.difficulty_scores.max()))
-        target_probabilities = (self.floor + (1.0 - self.num_categories * self.floor)
-                                * exp_scores / exp_scores.sum())
+        focus_scores = self.softmax_beta * self.difficulty_scores[focus_indices]
+        exp_scores = np.exp(focus_scores - focus_scores.max())
+        target_probabilities = np.full(self.num_categories, self.floor)
+        remaining_probability = 1.0 - self.num_categories * self.floor
+        target_probabilities[focus_indices] += remaining_probability * exp_scores / exp_scores.sum()
         self.sampling_probabilities = (self.probability_smoothing * self.sampling_probabilities
                                        + (1.0 - self.probability_smoothing) * target_probabilities)
 

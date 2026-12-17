@@ -103,7 +103,7 @@ def read_observation_normalizer(checkpoint_path):
 def add_failure_mode_columns(final_evaluation):
     """Add timeout_rate and unsafe_goal_rate columns to the final-evaluation table.
 
-    timeout_rate = 1 - goal_rate - collision_rate  (episode ended by the 300-step limit)
+    timeout_rate = 1 - goal_rate - collision_rate  (episode ended by the 1000-step limit)
     unsafe_goal_rate = goal_rate - safe_success    (goal reached but the d_min buffer was entered)
 
     Args:

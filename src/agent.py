@@ -37,7 +37,7 @@ class PPOConfig:
     value_loss_coef: float = 0.5
     entropy_coef: float = 0.005
     max_grad_norm: float = 0.5
-    hidden_size: int = 128
+    hidden_size: int = 32
     target_kl: float = 0.03
     filter_imitation_coef: float = 0.5
 
@@ -93,7 +93,7 @@ class RunningNormalizer:
 
 
 def build_mlp(input_size, output_size, hidden_size):
-    """Two-hidden-layer tanh MLP.
+    """Two-hidden-layer ReLU MLP.
 
     Args:
         input_size: int. Number of input features.
@@ -104,8 +104,8 @@ def build_mlp(input_size, output_size, hidden_size):
         nn.Sequential mapping (batch, input_size) -> (batch, output_size).
     """
     return nn.Sequential(
-        nn.Linear(input_size, hidden_size), nn.Tanh(),
-        nn.Linear(hidden_size, hidden_size), nn.Tanh(),
+        nn.Linear(input_size, hidden_size), nn.ReLU(),
+        nn.Linear(hidden_size, hidden_size), nn.ReLU(),
         nn.Linear(hidden_size, output_size))
 
 

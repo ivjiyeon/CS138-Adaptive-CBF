@@ -58,7 +58,7 @@ class EnvironmentTests(unittest.TestCase):
         """Straight-line driving to the goal must give an efficiency of at most 1."""
         env = CBFNavEnv(EnvConfig(apply_filter=False), ALL_CATEGORIES)
         observation, _ = env.reset(seed=3, options={"category": 0})
-        for _ in range(300):
+        for _ in range(env.config.max_episode_steps):
             direction = env.goal_position - env.position
             action = direction / np.linalg.norm(direction)
             observation, _, terminated, truncated, info = env.step(action)
@@ -75,6 +75,28 @@ class EnvironmentTests(unittest.TestCase):
 
 
 class CurriculumTests(unittest.TestCase):
+    def test_adaptive_focus_narrows_and_preserves_every_category_floor(self):
+        """Adaptive focus narrows from all categories to the worst one without starving replay."""
+        curriculum = Curriculum(5, "adaptive", min_probability_per_category=0.1,
+                                probability_smoothing=0.0)
+        metrics = [
+            dict(violation_rate=index * 0.2, violation_magnitude=0.0,
+                 intervention_magnitude=0.0, safe_success=0.5)
+            for index in range(5)
+        ]
+
+        for progress, expected_focus_size in ((0.0, 5), (0.2, 4), (0.4, 3), (0.6, 2), (0.8, 1)):
+            curriculum.update(metrics, training_progress=progress)
+            self.assertEqual(curriculum.focus_size, expected_focus_size)
+            self.assertAlmostEqual(curriculum.sampling_probabilities.sum(), 1.0)
+            self.assertGreaterEqual(curriculum.sampling_probabilities.min(), 0.1 - 1e-9)
+
+        self.assertAlmostEqual(curriculum.sampling_probabilities[0], 0.1)
+        self.assertAlmostEqual(curriculum.sampling_probabilities[1], 0.1)
+        self.assertAlmostEqual(curriculum.sampling_probabilities[2], 0.1)
+        self.assertAlmostEqual(curriculum.sampling_probabilities[3], 0.1)
+        self.assertGreater(curriculum.sampling_probabilities[4], 0.1)
+
     def test_probabilities_sum_to_one_and_respect_the_floor(self):
         """Adaptive probabilities always sum to 1 and never drop below the floor."""
         curriculum = Curriculum(5, "adaptive", min_probability_per_category=0.1)

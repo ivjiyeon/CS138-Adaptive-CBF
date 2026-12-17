@@ -92,7 +92,7 @@ class EnvConfig:
     world_size: float = 10.0
     time_step: float = 0.1
     max_speed: float = 1.0
-    max_episode_steps: int = 300
+    max_episode_steps: int = 1000
     goal_radius: float = 0.4
     num_observed_obstacles: int = 5
 
