@@ -1,17 +1,17 @@
 category                        filter  collis   goal  tmout   safe  viol_rt  viol_mag  interv  pathEff
-sparse                          off       0.01   0.97   0.02   0.95    0.015     0.004   0.014     0.97
-sparse                          on        0.00   0.97   0.03   0.97    0.029     0.016   0.035     0.97
-medium                          off       0.04   0.96   0.00   0.89    0.044     0.014   0.019     0.96
-medium                          on        0.00   0.96   0.04   0.96    0.119     0.073   0.090     0.96
-dense                           off       0.10   0.88   0.03   0.77    0.102     0.034   0.031     0.94
-dense                           on        0.00   0.85   0.15   0.83    0.301     0.191   0.184     0.94
-narrow                          off       0.17   0.80   0.03   0.69    0.118     0.042   0.039     0.93
-narrow                          on        0.01   0.79   0.21   0.74    0.392     0.253   0.248     0.93
-dense_noisy                     off       0.10   0.86   0.04   0.74    0.102     0.033   0.029     0.89
-dense_noisy                     on        0.00   0.86   0.14   0.81    0.289     0.176   0.164     0.88
-heldout_dense (not trained on)  off       0.28   0.69   0.04   0.58    0.164     0.061   0.054     0.90
-heldout_dense (not trained on)  on        0.00   0.68   0.32   0.62    0.517     0.323   0.284     0.91
-heldout_narrow (not trained on) off       0.37   0.60   0.03   0.42    0.223     0.087   0.076     0.90
-heldout_narrow (not trained on) on        0.01   0.54   0.45   0.45    0.625     0.392   0.350     0.90
-heldout_big (not trained on)    off       0.47   0.51   0.02   0.38    0.243     0.102   0.097     0.92
-heldout_big (not trained on)    on        0.01   0.46   0.53   0.43    0.665     0.434   0.403     0.93
+sparse                          off       0.07   0.92   0.01   0.89    0.024     0.009   0.012     0.97
+sparse                          on        0.00   0.99   0.01   0.99    0.041     0.016   0.018     0.97
+medium                          off       0.14   0.84   0.02   0.77    0.050     0.018   0.016     0.94
+medium                          on        0.00   0.94   0.06   0.93    0.317     0.217   0.233     0.93
+dense                           off       0.28   0.72   0.01   0.59    0.117     0.043   0.033     0.92
+dense                           on        0.00   0.88   0.12   0.85    0.595     0.393   0.420     0.91
+narrow                          off       0.28   0.72   0.00   0.58    0.136     0.051   0.043     0.88
+narrow                          on        0.01   0.80   0.19   0.74    0.681     0.470   0.481     0.88
+dense_noisy                     off       0.29   0.70   0.01   0.59    0.121     0.044   0.034     0.86
+dense_noisy                     on        0.00   0.89   0.11   0.72    0.550     0.360   0.361     0.84
+heldout_dense (not trained on)  off       0.42   0.57   0.01   0.45    0.182     0.070   0.054     0.88
+heldout_dense (not trained on)  on        0.00   0.73   0.27   0.57    0.773     0.546   0.551     0.86
+heldout_narrow (not trained on) off       0.48   0.51   0.01   0.38    0.224     0.096   0.083     0.83
+heldout_narrow (not trained on) on        0.00   0.53   0.47   0.42    0.847     0.632   0.660     0.84
+heldout_big (not trained on)    off       0.51   0.47   0.03   0.36    0.206     0.097   0.091     0.83
+heldout_big (not trained on)    on        0.01   0.46   0.53   0.43    0.857     0.645   0.672     0.84
