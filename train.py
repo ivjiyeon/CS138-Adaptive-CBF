@@ -52,6 +52,8 @@ def build_argument_parser():
     """
     parser = argparse.ArgumentParser()
     parser.add_argument("--space_dim", type=int, default=2, choices=[2, 3])
+    parser.add_argument("--device", choices=["cpu", "cuda", "auto"], default="cpu",
+                        help="device for PPO policy inference and optimization (environment stays on CPU)")
     parser.add_argument("--safety", default="cbf", choices=["none", "cbf"],
                         help="'cbf' = CBF filter during training + CBF reward; 'none' = plain RL")
     parser.add_argument("--curriculum", default="adaptive", choices=["uniform", "fixed", "adaptive"])
@@ -228,7 +230,11 @@ def train(arguments):
     latest_category_metrics = [None] * len(pool_indices)  # newest estimate per pool category
     agent = PPOAgent(train_env.observation_space.shape[0], train_env.action_space.shape[0],
                      PPOConfig(entropy_coef=arguments.entropy_coef, target_kl=arguments.target_kl,
-                               filter_imitation_coef=arguments.filter_imitation_coef))
+                               filter_imitation_coef=arguments.filter_imitation_coef),
+                     device=arguments.device)
+    device_name = (f"{agent.device} ({torch.cuda.get_device_name(agent.device)})"
+                   if agent.device.type == "cuda" else str(agent.device))
+    print(f"PPO device: {device_name}", flush=True)
     if arguments.observation_mask == "auto":
         largest_obstacle_count = max(env_config.obstacle_count(ALL_CATEGORIES[index]) for index in pool_indices)
         agent.set_observation_mask(build_observation_mask(

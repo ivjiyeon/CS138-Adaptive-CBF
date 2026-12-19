@@ -1,5 +1,16 @@
 # Changes after the analysis of `results/`
 
+## Parallel environments, paper preset and diagnostics (latest)
+- `src/vector_env.py`, `train_parallel.py`, `PPOAgent.update_parallel/select_actions/estimate_values` (the old `update` is
+  bitwise unchanged); about 20k env-steps/s end to end instead of about 2-3k.
+- `EnvConfig`: `step_reward`, `timeout_penalty`, `wall_barriers`, `randomize_start_goal`, `min_start_goal_distance`,
+  `reward_scale` (defaults keep the old behaviour bitwise); `paper_matched_env_config()`; `cbf.py` optional wall barriers.
+- `LearnabilityCurriculum` (continuous difficulty), `CBFNavEnv.reset(options={"category_spec": Category})`.
+- Diagnostics: `diagnose_task_pool.py`, `src/pool_analysis.py`, `sample_efficiency_report.py`; scripts `run_parallel_experiments.sbatch`,
+  `run_cbf_weight_sweep.sbatch`, `run_diagnostics.sh`, `smoke_test.sh`; `cbf_learnability` registered in the plot method lists.
+- Findings: see `DIAGNOSIS.md` (task pool has little headroom; adaptive curriculum is close to uniform; paper reward balance stalls).
+
+
 Everything below was found by analysing the earlier runs (`runs/`, 3 seeds, 1M steps). Old checkpoints are
 **not comparable** with new ones (new normalizer, reward and default settings): retrain everything.
 

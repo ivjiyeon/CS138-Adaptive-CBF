@@ -53,16 +53,24 @@ class CBFNavEnv(gym.Env):
 
         Args:
             seed: int or None. Seeds the environment's random generator (layout + noise).
-            options: dict or None. {"category": int} index into self.categories (default 0).
+            options: dict or None. {"category": int} index into self.categories (default 0), or
+                {"category_spec": Category} to run a category that is not in self.categories
+                (used by the continuous curriculum; takes precedence over "category").
 
         Returns:
             observation: np.ndarray, shape (observation_dim,). First observation.
             info: dict with the key "category" (name of the sampled category).
         """
         super().reset(seed=seed)
-        category_index = (options or {}).get("category", 0)
-        self.category_index = category_index
-        self.category = self.categories[category_index]
+        options = options or {}
+        category_specification = options.get("category_spec")
+        if category_specification is not None:
+            # Continuous-curriculum hook: a freshly built Category (see src/continuous_curriculum.py).
+            self.category_index = -1
+            self.category = category_specification
+        else:
+            self.category_index = options.get("category", 0)
+            self.category = self.categories[self.category_index]
         self._sample_layout()
         self.step_count = 0
         self.ever_violated = False   # becomes True once the robot enters the unsafe set {h < 0}
@@ -72,8 +80,8 @@ class CBFNavEnv(gym.Env):
     def _sample_layout(self):
         """Randomly place start, goal and obstacles for the current category.
 
-        Start is on the left face of the world (first coordinate fixed), goal on the right
-        face. Obstacle centers are rejection-sampled so they do not cover the start or goal.
+        Default: start on the left face of the world (first coordinate fixed), goal on the right
+        face; with config.randomize_start_goal both are uniform in the world. Obstacle centers are rejection-sampled so they do not cover the start or goal.
         Obstacles may overlap each other, which naturally creates narrow passages.
 
         Args:
@@ -87,10 +95,18 @@ class CBFNavEnv(gym.Env):
         half_world = config.world_size / 2
         sampling_limit = half_world - 1.0
 
-        self.start_position = random_generator.uniform(-sampling_limit, sampling_limit, self.space_dim)
-        self.start_position[0] = -sampling_limit
-        self.goal_position = random_generator.uniform(-sampling_limit, sampling_limit, self.space_dim)
-        self.goal_position[0] = sampling_limit
+        if config.randomize_start_goal:
+            # Paper setting: start and goal anywhere (kept at least min_start_goal_distance apart).
+            self.start_position = random_generator.uniform(-sampling_limit, sampling_limit, self.space_dim)
+            for _attempt in range(100):
+                self.goal_position = random_generator.uniform(-sampling_limit, sampling_limit, self.space_dim)
+                if np.linalg.norm(self.goal_position - self.start_position) >= config.min_start_goal_distance:
+                    break
+        else:
+            self.start_position = random_generator.uniform(-sampling_limit, sampling_limit, self.space_dim)
+            self.start_position[0] = -sampling_limit
+            self.goal_position = random_generator.uniform(-sampling_limit, sampling_limit, self.space_dim)
+            self.goal_position[0] = sampling_limit
 
         centers, radii = [], []
         for _obstacle in range(config.obstacle_count(self.category)):
@@ -199,13 +215,14 @@ class CBFNavEnv(gym.Env):
             preferred_margin = 0.0
 
         # CBF quantities for the RAW policy action (Eqs. 1-3, 6, 9)
+        half_world_for_walls = config.world_size / 2 if config.wall_barriers else None
         obstacle_margins = cbf.compute_cbf_margins(
             self.position, raw_control, self.obstacle_centers, self.obstacle_radii,
-            config.min_safety_distance, config.cbf_alpha)
+            config.min_safety_distance, config.cbf_alpha, half_world=half_world_for_walls)
         min_cbf_margin = float(min(obstacle_margins.min(initial=np.inf), 10.0))
         safe_control = cbf.filter_action_with_cbf(
             self.position, raw_control, self.obstacle_centers, self.obstacle_radii,
-            config.min_safety_distance, config.cbf_alpha, config.max_speed)
+            config.min_safety_distance, config.cbf_alpha, config.max_speed, half_world=half_world_for_walls)
         executed_control = safe_control if self.apply_filter else raw_control
         intervention_magnitude = float(np.sum((raw_control - safe_control) ** 2))
 
@@ -216,6 +233,7 @@ class CBFNavEnv(gym.Env):
         else:
             disturbance = 0.0
         new_position = self.position + (executed_control + disturbance) * config.time_step
+        left_the_world = bool(np.any(np.abs(new_position) >= config.world_size / 2))
         new_position = np.clip(new_position, -config.world_size / 2, config.world_size / 2)
         self.path_length += float(np.linalg.norm(new_position - self.position))
         self.position = new_position
@@ -223,10 +241,14 @@ class CBFNavEnv(gym.Env):
 
         goal_distance = float(np.linalg.norm(self.goal_position - self.position))
         clearance = self._min_clearance()
-        collided = clearance < 0.0
+        hit_wall = config.wall_barriers and left_the_world
+        collided = bool(clearance < 0.0 or hit_wall)
         reached_goal = goal_distance < config.goal_radius
-        if clearance < config.min_safety_distance:  # entered the unsafe set {h < 0}
-            self.ever_violated = True
+        wall_clearance = float((config.world_size / 2 - np.abs(self.position)).min())
+        if clearance < config.min_safety_distance or (config.wall_barriers
+                                                      and wall_clearance < config.min_safety_distance):
+            self.ever_violated = True  # entered the unsafe set {h < 0}
+        timed_out = bool(self.step_count >= config.max_episode_steps and not (collided or reached_goal))
 
         # Rewards
         # Anti-stall term: the CBF filter can freeze the robot in front of an obstacle (timeouts).
@@ -237,7 +259,8 @@ class CBFNavEnv(gym.Env):
         task_reward = (config.progress_reward_weight * (previous_goal_distance - goal_distance)
                        + config.goal_bonus * reached_goal
                        - config.collision_penalty * collided
-                       - 0.01
+                       + config.step_reward
+                       - config.timeout_penalty * timed_out
                        - stall_penalty)
         cbf_reward = (min(min_cbf_margin, 0.0)
                       + np.exp(-intervention_magnitude / config.intervention_sigma ** 2) - 1.0)  # Eq. 4
@@ -247,8 +270,9 @@ class CBFNavEnv(gym.Env):
             reward += (config.preference_reward_weight * preferred_margin
                        - config.preference_penalty_weight * max(0.0, -preference_slack) ** 2)
 
+        reward = reward * config.reward_scale
         terminated = bool(collided or reached_goal)
-        truncated = bool(self.step_count >= config.max_episode_steps and not terminated)
+        truncated = timed_out
         executed_action = np.empty_like(clipped_action)
         executed_action[:self.space_dim] = executed_control / config.max_speed
         if config.adaptive_safety:
@@ -259,6 +283,7 @@ class CBFNavEnv(gym.Env):
             "violation_magnitude": max(0.0, -min_cbf_margin),
             "intervention_magnitude": intervention_magnitude,
             "clearance": clearance,
+            "wall_clearance": wall_clearance,
             "preferred_margin": preferred_margin,
             "collided": bool(collided),
             "reached_goal": bool(reached_goal),

@@ -1,23 +1,22 @@
 #!/bin/bash
-# SLURM job array: 4 methods x 5 seeds = 20 independent training runs (use NUM_SEEDS=10 and
-# --array=0-39 for the final paper numbers).
+# SLURM job array: 3 methods x 10 seeds = 30 independent training runs.
 #
 # Submit (from the project root):
 #   mkdir -p logs runs
 #   sbatch run_experiments.sbatch                          # 2D
 #   sbatch --export=ALL,SPACE_DIM=3 run_experiments.sbatch # 3D
-#   sbatch --array=0-3 run_experiments.sbatch              # seed 0 only
-#   NUM_SEEDS=10 sbatch --array=0-39 run_experiments.sbatch # 10 seeds
+#   sbatch --array=0-2 run_experiments.sbatch              # seed 0 only
+#   sbatch --array=0-29 run_experiments.sbatch             # 10 seeds
 #
 # Outputs go to runs/experiments/dim<D>/<method>/seed<N>/. When the jobs have finished, create all
 # evaluation figures, trajectory visualizations and comparison plots (in results/experiments/...) with:
 #   bash analyze_runs.sh runs/experiments/dim2
 #
-# The environment is numpy and the networks are tiny, so CPUs are enough (no GPU needed).
+# PPO policy inference and optimization run on the allocated GPU; NumPy environment simulation stays on CPU.
 # TODO: edit the partition / account lines and the environment setup block for your cluster.
 
 #SBATCH --job-name=cbfrl
-#SBATCH --array=0-19
+#SBATCH --array=0-29
 #SBATCH --partition=gpu
 #SBATCH --gres=gpu:1
 #SBATCH --constraint="h200|h100|a100"
@@ -47,8 +46,9 @@ if [ "${SPACE_DIM}" = "2" ]; then DEFAULT_STEPS=2000000; else DEFAULT_STEPS=1000
 TOTAL_STEPS="${TOTAL_STEPS:-${DEFAULT_STEPS}}"  # environment steps per run
 EVAL_EVERY="${EVAL_EVERY:-10}"         # PPO updates between evaluations
 EVAL_EPISODES="${EVAL_EPISODES:-10}"   # episodes per category per evaluation
+DEVICE="${DEVICE:-cuda}"               # set DEVICE=cpu to run PPO on CPU instead
 
-NUM_METHODS=4
+NUM_METHODS=3
 METHOD_INDEX=$(( SLURM_ARRAY_TASK_ID % NUM_METHODS ))
 SEED=$(( SLURM_ARRAY_TASK_ID / NUM_METHODS ))
 
@@ -57,7 +57,7 @@ case "${METHOD_INDEX}" in
   0) RUN_NAME="rl";                 METHOD_FLAGS="--safety none --curriculum uniform" ;;
   1) RUN_NAME="cbf";                METHOD_FLAGS="--safety cbf --curriculum uniform" ;;
   2) RUN_NAME="cbf_adaptive";       METHOD_FLAGS="--safety cbf --curriculum adaptive" ;;
-  3) RUN_NAME="cbf_adaptive_pref";  METHOD_FLAGS="--safety cbf --curriculum adaptive --adaptive_safety" ;;
+  # 3) RUN_NAME="cbf_adaptive_pref"; METHOD_FLAGS="--safety cbf --curriculum adaptive --adaptive_safety" ;;
 esac
 
 OUTPUT_DIR="runs/experiments/dim${SPACE_DIM}/${RUN_NAME}/seed${SEED}"
@@ -69,6 +69,7 @@ echo "Output directory: ${OUTPUT_DIR}"
 # ---------------------------------------------------------------- train + final evaluation
 python train.py ${METHOD_FLAGS} \
     --space_dim "${SPACE_DIM}" \
+    --device "${DEVICE}" \
     --seed "${SEED}" \
     --total_steps "${TOTAL_STEPS}" \
     --eval_every "${EVAL_EVERY}" \

@@ -50,8 +50,8 @@ class ReportTests(unittest.TestCase):
                     rows.append(row)
             return rows
 
-        runs_by_method = {"cbf": [{"seed": f"seed{i}", "final_rows": synthetic_rows(0.5)} for i in range(3)],
-                          "cbf_adaptive": [{"seed": f"seed{i}", "final_rows": synthetic_rows(0.6)} for i in range(3)]}
+        runs_by_method = {"cbf": [{"seed": f"seed{seed_index}", "final_rows": synthetic_rows(0.5)} for seed_index in range(3)],
+                          "cbf_adaptive": [{"seed": f"seed{seed_index}", "final_rows": synthetic_rows(0.6)} for seed_index in range(3)]}
         report = "\n".join(build_experiments_report(runs_by_method, "does_not_exist", 2))
         self.assertIn("## 2. Difference to the reference", report)
         self.assertIn("CBF-RL + adaptive curriculum", report)

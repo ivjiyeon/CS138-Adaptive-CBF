@@ -113,6 +113,19 @@ class EnvConfig:
         preference_reward_weight: Weight rewarding larger preferred margins (beta, Eq. 14).
         preference_penalty_weight: lambda_m, penalty for violating the preferred clearance.
 
+    Paper-matching options (defaults keep the original project behaviour; see paper_matched_env_config):
+        step_reward: Reward added every step (project: -0.01 living cost; paper Table II: +0.01 'alive').
+        timeout_penalty: Reward penalty (subtracted) when the time limit ends the episode (paper: 10; project: 0).
+        wall_barriers: If True the four world walls are CBF constraints h = distance_to_wall - min_safety_distance
+            and touching a wall counts as a collision (paper: walls are part of h and rwall = -1).
+        randomize_start_goal: If True start and goal are both uniform in the world (paper); if False the start
+            is on the left face and the goal on the right face (original project layout).
+        min_start_goal_distance: Minimum start-goal distance when randomize_start_goal is True.
+        reward_scale: Positive factor applied to the TOTAL reward returned by step(). Does not change which
+            policy is optimal (the entropy bonus aside) but keeps returns near O(1-10) so the PPO critic is well
+            conditioned when the paper's large weights (100, 20, ...) are used. info["task_reward"] and
+            info["cbf_reward"] stay unscaled.
+
     Difficulty scaling:
         obstacle_count_scale: Multiplier of every category's obstacle count. The category counts are
             defined for 2D; the 3D world holds 10x the volume for the same side length, so with scale 1
@@ -151,6 +164,13 @@ class EnvConfig:
 
     obstacle_count_scale: float = 1.0
 
+    step_reward: float = -0.01
+    timeout_penalty: float = 0.0
+    wall_barriers: bool = False
+    randomize_start_goal: bool = False
+    min_start_goal_distance: float = 4.0
+    reward_scale: float = 1.0
+
     def obstacle_count(self, category):
         """Number of obstacles generated for a category after applying obstacle_count_scale.
 
@@ -161,3 +181,30 @@ class EnvConfig:
             int. round(category.num_obstacles * obstacle_count_scale), at least 1.
         """
         return max(1, int(round(category.num_obstacles * self.obstacle_count_scale)))
+
+
+def paper_matched_env_config(**overrides):
+    """EnvConfig whose reward balance and world follow CBF-RL (arXiv 2510.14959v6, Table II).
+
+    Paper terms (single-integrator navigation):  r_progress = 20 * (d_prev - d_now) / (v_max * dt),  r_goal = +1,
+    r_obstacle = r_wall = -1, r_alive = +0.01, r_timeout = -10 and r_cbf weighted by 100. Mapped onto EnvConfig:
+        progress_reward_weight = 20 / (max_speed * time_step)   (progress reward is weight * (d_prev - d_now))
+        goal_bonus = 1, collision_penalty = 1, step_reward = +0.01, timeout_penalty = 10, cbf_reward_weight = 100,
+        intervention_sigma = 0.5, wall_barriers = True, randomize_start_goal = True, stall penalty off,
+        reward_scale = 0.05 (full-speed progress then gives +1 per step instead of +20).
+
+    Args:
+        **overrides: any EnvConfig field, applied after the preset (for example space_dim=3,
+            apply_filter=False, adaptive_safety=True, obstacle_count_scale=3.0).
+
+    Returns:
+        EnvConfig with the paper-matched values and the overrides.
+    """
+    base_config = EnvConfig()
+    paper_values = dict(
+        progress_reward_weight=20.0 / (base_config.max_speed * base_config.time_step),
+        goal_bonus=1.0, collision_penalty=1.0, step_reward=0.01, timeout_penalty=10.0,
+        cbf_reward_weight=100.0, intervention_sigma=0.5, stall_penalty_weight=0.0,
+        wall_barriers=True, randomize_start_goal=True, reward_scale=0.05)
+    paper_values.update(overrides)
+    return EnvConfig(**paper_values)

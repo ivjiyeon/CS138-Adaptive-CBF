@@ -23,7 +23,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-METHOD_ORDER = ["rl", "cbf", "cbf_adaptive", "cbf_adaptive_pref", "cbf_fixed"]  # cbf_fixed only if it was run
+METHOD_ORDER = ["rl", "cbf", "cbf_adaptive", "cbf_learnability", "cbf_adaptive_pref", "cbf_fixed"]  # cbf_fixed only if it was run
 CATEGORY_ORDER = ["sparse", "medium", "dense", "narrow", "dense_noisy",
                   "heldout_dense", "heldout_narrow", "heldout_big"]
 TRAIN_CATEGORY_NAMES = CATEGORY_ORDER[:5]
@@ -233,7 +233,7 @@ def plot_failure_modes(final_evaluation, output_path):
             axis = axes[row_index, column_index]
             subset = final_evaluation[(final_evaluation["filter"] == filter_state)
                                       & (final_evaluation.space_dim == space_dim)]
-            means = (subset.groupby("method")[[c[0] for c in outcome_columns]].mean()
+            means = (subset.groupby("method")[[outcome_column[0] for outcome_column in outcome_columns]].mean()
                      .reindex(METHOD_ORDER).dropna(how="all"))
             bottom = np.zeros(len(means))
             for column_name, label, color in outcome_columns:

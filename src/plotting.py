@@ -37,12 +37,13 @@ from matplotlib.ticker import FuncFormatter
 from src.config import ALL_CATEGORIES, HELD_OUT_CATEGORIES
 from src.paths import results_directory_for
 
-METHOD_ORDER = ["rl", "cbf", "cbf_fixed", "cbf_adaptive", "cbf_adaptive_pref", "sparse_only", "curriculum"]
+METHOD_ORDER = ["rl", "cbf", "cbf_fixed", "cbf_adaptive", "cbf_learnability", "cbf_adaptive_pref", "sparse_only", "curriculum"]
 METHOD_LABELS = {
     "rl": "Standard RL",
     "cbf": "CBF-RL",
     "cbf_fixed": "CBF-RL + fixed curriculum",
     "cbf_adaptive": "CBF-RL + adaptive curriculum",
+    "cbf_learnability": "CBF-RL + continuous learnability curriculum",
     "cbf_adaptive_pref": "CBF-RL + adaptive curriculum + adaptive safety",
     "sparse_only": "Stage 1: sparse only",
     "curriculum": "Stage 2: + adaptive curriculum (continued from stage 1)",

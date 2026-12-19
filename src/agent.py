@@ -137,14 +137,21 @@ class RolloutBuffer:
 class PPOAgent:
     """PPO agent: acting, value estimation, update, and checkpointing."""
 
-    def __init__(self, observation_dim, action_dim, config: PPOConfig = None):
+    def __init__(self, observation_dim, action_dim, config: PPOConfig = None, device="cpu"):
         """Args:
             observation_dim: int. Size of the observation vector.
             action_dim: int. Size of the action vector.
             config: PPOConfig or None (defaults).
+            device: str or torch.device. Device for policy inference and PPO optimization.
         """
         self.config = config or PPOConfig()
+        if device == "auto":
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.device = torch.device(device)
+        if self.device.type == "cuda" and not torch.cuda.is_available():
+            raise RuntimeError("CUDA was requested, but it is not available in this PyTorch environment.")
         self.actor_critic = ActorCritic(observation_dim, action_dim, self.config.hidden_size)
+        self.actor_critic.to(self.device)
         self.policy_parameters = (list(self.actor_critic.policy_net.parameters())
                                   + [self.actor_critic.log_std])
         self.value_parameters = list(self.actor_critic.value_net.parameters())
@@ -189,7 +196,7 @@ class PPOAgent:
             torch.Tensor (float32), normalized with the current running statistics.
         """
         normalized = self.observation_normalizer(np.asarray(observation, dtype=np.float64))
-        return torch.as_tensor(normalized * self.observation_mask, dtype=torch.float32)
+        return torch.as_tensor(normalized * self.observation_mask, dtype=torch.float32, device=self.device)
 
     @torch.no_grad()
     def select_action(self, observation, deterministic=False):
@@ -207,9 +214,9 @@ class PPOAgent:
         normalized_observation = self._to_normalized_tensor(observation)
         distribution = self.actor_critic.action_distribution(normalized_observation)
         action = distribution.mean if deterministic else distribution.sample()
-        log_prob = float(distribution.log_prob(action).sum())
-        value = float(self.actor_critic.value_net(normalized_observation))
-        return action.numpy(), log_prob, value
+        log_prob = float(distribution.log_prob(action).sum().item())
+        value = float(self.actor_critic.value_net(normalized_observation).item())
+        return action.cpu().numpy(), log_prob, value
 
     @torch.no_grad()
     def estimate_value(self, observation):
@@ -219,9 +226,76 @@ class PPOAgent:
         Returns:
             float. Critic estimate V(observation).
         """
-        return float(self.actor_critic.value_net(self._to_normalized_tensor(observation)))
+        return float(self.actor_critic.value_net(self._to_normalized_tensor(observation)).item())
+
+    @torch.no_grad()
+    def select_actions(self, observations):
+        """Sample one action per row for a batch of observations (parallel environments).
+
+        Args:
+            observations: np.ndarray, shape (batch, observation_dim). Raw observations.
+
+        Returns:
+            actions: np.ndarray, shape (batch, action_dim). Unclipped sampled actions.
+            log_probs: np.ndarray, shape (batch,). Log-probability of each action under the current policy.
+            values: np.ndarray, shape (batch,). Critic estimate of every observation.
+        """
+        normalized_observations = self._to_normalized_tensor(observations)
+        distribution = self.actor_critic.action_distribution(normalized_observations)
+        actions = distribution.sample()
+        log_probs = distribution.log_prob(actions).sum(-1)
+        values = self.actor_critic.value_net(normalized_observations).squeeze(-1)
+        return actions.cpu().numpy(), log_probs.cpu().numpy(), values.cpu().numpy()
+
+    @torch.no_grad()
+    def estimate_values(self, observations):
+        """Critic estimates for a batch of observations.
+
+        Args:
+            observations: np.ndarray, shape (batch, observation_dim). Raw observations.
+
+        Returns:
+            np.ndarray, shape (batch,). V(observation) for every row.
+        """
+        return (self.actor_critic.value_net(self._to_normalized_tensor(observations))
+                .squeeze(-1).cpu().numpy())
 
     # ------------------------------------------------------------- update
+    def update_parallel(self, observations, actions, log_probs, rewards, dones, values, executed_actions,
+                        last_values):
+        """PPO update from a rollout collected by several parallel environments.
+
+        Advantages are computed per environment (GAE along the time axis) and the (time x env) samples are
+        then flattened and optimized with exactly the same epochs / clipping / losses as update().
+
+        Args:
+            observations: np.ndarray, shape (horizon, num_envs, observation_dim). Raw observations.
+            actions: np.ndarray, shape (horizon, num_envs, action_dim). Sampled (unclipped) actions.
+            log_probs: np.ndarray, shape (horizon, num_envs). Log-probability of each sampled action.
+            rewards: np.ndarray, shape (horizon, num_envs). Rewards (time-limit bootstrap already added).
+            dones: np.ndarray, shape (horizon, num_envs). 1.0 where the episode ended after that step.
+            values: np.ndarray, shape (horizon, num_envs). Critic estimates at the time of acting.
+            executed_actions: np.ndarray, shape (horizon, num_envs, action_dim). Actions executed after filtering.
+            last_values: np.ndarray, shape (num_envs,). Critic estimate of the observation after the last step.
+
+        Returns:
+            dict with the same keys as update().
+        """
+        config = self.config
+        horizon, num_envs = rewards.shape
+        advantages = np.zeros((horizon, num_envs))
+        running_advantage = np.zeros(num_envs)
+        for step_index in reversed(range(horizon)):
+            not_done = 1.0 - dones[step_index]
+            next_values = last_values if step_index == horizon - 1 else values[step_index + 1]
+            td_errors = rewards[step_index] + config.discount_gamma * next_values * not_done - values[step_index]
+            running_advantage = td_errors + config.discount_gamma * config.gae_lambda * not_done * running_advantage
+            advantages[step_index] = running_advantage
+        returns = advantages + values
+        flat = lambda array: array.reshape(horizon * num_envs, *array.shape[2:])
+        return self._optimize_policy(flat(np.asarray(observations, dtype=np.float64)), flat(actions),
+                                     flat(executed_actions), flat(log_probs), flat(advantages), flat(returns))
+
     def update(self, buffer: RolloutBuffer, last_value: float):
         """Run PPO on one rollout: compute GAE advantages, then several clipped-loss epochs.
 
@@ -262,14 +336,39 @@ class PPOAgent:
             advantages[step_index] = running_advantage
         returns = advantages + values
 
+        return self._optimize_policy(raw_observations, np.asarray(buffer.actions),
+                                     np.asarray(buffer.executed_actions), np.asarray(buffer.log_probs),
+                                     advantages, returns)
+
+    def _optimize_policy(self, raw_observations, actions, executed_actions, old_log_probs, advantages, returns):
+        """Clipped-surrogate PPO epochs on flattened samples (shared by update and update_parallel).
+
+        Observations are normalized with the statistics frozen during the rollout; the statistics are refreshed
+        with this rollout only at the end.
+
+        Args:
+            raw_observations: np.ndarray, shape (num_samples, observation_dim). Raw observations.
+            actions: np.ndarray, shape (num_samples, action_dim). Sampled (unclipped) actions.
+            executed_actions: np.ndarray, shape (num_samples, action_dim). Actions executed after filtering.
+            old_log_probs: np.ndarray, shape (num_samples,). Log-probabilities under the behaviour policy.
+            advantages: np.ndarray, shape (num_samples,). GAE advantages (normalized inside).
+            returns: np.ndarray, shape (num_samples,). Value targets (advantages + values).
+
+        Returns:
+            dict with policy_loss, value_loss, entropy, approx_kl, clip_fraction, policy_std, epochs_run
+            (see update()).
+        """
+        config = self.config
+        num_steps = len(advantages)
         observations = torch.as_tensor(self.observation_normalizer(raw_observations) * self.observation_mask,
-                                       dtype=torch.float32)
-        executed_actions = torch.as_tensor(np.asarray(buffer.executed_actions), dtype=torch.float32)
-        actions = torch.as_tensor(np.asarray(buffer.actions), dtype=torch.float32)
-        old_log_probs = torch.as_tensor(buffer.log_probs, dtype=torch.float32)
+                                       dtype=torch.float32, device=self.device)
+        executed_actions = torch.as_tensor(np.asarray(executed_actions), dtype=torch.float32, device=self.device)
+        actions = torch.as_tensor(np.asarray(actions), dtype=torch.float32, device=self.device)
+        old_log_probs = torch.as_tensor(old_log_probs, dtype=torch.float32, device=self.device)
         normalized_advantages = torch.as_tensor(
-            (advantages - advantages.mean()) / (advantages.std() + 1e-8), dtype=torch.float32)
-        returns_tensor = torch.as_tensor(returns, dtype=torch.float32)
+            (advantages - advantages.mean()) / (advantages.std() + 1e-8),
+            dtype=torch.float32, device=self.device)
+        returns_tensor = torch.as_tensor(returns, dtype=torch.float32, device=self.device)
 
         loss_history = {"policy_loss": [], "value_loss": [], "entropy": [],
                         "approx_kl": [], "clip_fraction": []}
@@ -277,7 +376,7 @@ class PPOAgent:
         for _epoch in range(config.update_epochs):
             epochs_run += 1
             epoch_kl_values = []
-            shuffled_indices = torch.randperm(num_steps)
+            shuffled_indices = torch.randperm(num_steps, device=self.device)
             for start_index in range(0, num_steps, config.minibatch_size):
                 batch_indices = shuffled_indices[start_index:start_index + config.minibatch_size]
                 distribution = self.actor_critic.action_distribution(observations[batch_indices])
@@ -333,7 +432,8 @@ class PPOAgent:
         Returns:
             None.
         """
-        torch.save({"actor_critic": self.actor_critic.state_dict(),
+        torch.save({"actor_critic": {name: tensor.detach().cpu()
+                                     for name, tensor in self.actor_critic.state_dict().items()},
                     "normalizer": (self.observation_normalizer.mean,
                                    self.observation_normalizer.variance,
                                    self.observation_normalizer.count),
@@ -357,7 +457,7 @@ class PPOAgent:
             None. Weights and normalizer are updated in place; the observation mask is left unchanged
             (set it afterwards with set_observation_mask).
         """
-        checkpoint = torch.load(checkpoint_path, weights_only=False)
+        checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
         self.actor_critic.load_state_dict(checkpoint["actor_critic"])
         mean, variance, count = checkpoint["normalizer"]
         self.observation_normalizer.mean = np.asarray(mean).copy()
@@ -365,20 +465,21 @@ class PPOAgent:
         self.observation_normalizer.count = min(float(count), float(normalizer_count_cap))
 
     @classmethod
-    def load(cls, path, observation_dim, action_dim):
+    def load(cls, path, observation_dim, action_dim, device="cpu"):
         """Load an agent saved with save().
 
         Args:
             path: str. Checkpoint file path.
             observation_dim: int. Must match the saved network.
             action_dim: int. Must match the saved network.
+            device: str or torch.device. Device to load the agent onto.
 
         Returns:
             agent: PPOAgent with restored weights and normalizer statistics.
             env_config: dict or None. The stored environment configuration.
         """
-        checkpoint = torch.load(path, weights_only=False)
-        agent = cls(observation_dim, action_dim)
+        checkpoint = torch.load(path, map_location="cpu", weights_only=False)
+        agent = cls(observation_dim, action_dim, device=device)
         agent.actor_critic.load_state_dict(checkpoint["actor_critic"])
         (agent.observation_normalizer.mean,
          agent.observation_normalizer.variance,

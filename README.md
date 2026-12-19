@@ -101,6 +101,23 @@ python analyze_results.py --project_root . --output_dir results_analysis
 python diagnose_filter_violation.py --runs_dir runs/experiments --methods rl cbf cbf_adaptive
 ```
 
+Both experiment arrays default PPO inference and optimization to the allocated GPU (`DEVICE=cuda`); the
+NumPy environment simulation remains on CPU. Set `DEVICE=cpu` when submitting to use CPU PPO instead.
+The single-environment and 256-environment runs are not otherwise identical: they use different rollout
+batch sizes and PPO update/evaluation frequencies, so compare them as full training configurations, not
+as an isolated test of environment count.
+
+To isolate the effect of environment count, run the same parallel trainer with equal PPO batch sizes,
+steps, minibatches, seeds, and evaluation intervals:
+
+```bash
+sbatch --export=ALL,NUM_ENVS=1,ROLLOUT_HORIZON=8192,RUN_TAG=_env1 run_parallel_experiments.sbatch
+sbatch --export=ALL,NUM_ENVS=256,ROLLOUT_HORIZON=32,RUN_TAG=_env256 run_parallel_experiments.sbatch
+```
+
+Both settings collect 8,192 transitions per update and evaluate every 20 updates (163,840 transitions).
+The main difference is one long trajectory versus 256 shorter concurrent trajectories per update.
+
 **Protocol** (`run_protocol.py`, `run_protocol.sbatch`; one job per seed, 5 seeds): two stages.
 1. **Stage 1 (`sparse_only`)**: train on `sparse` only and evaluate on every category (results saved).
 2. **Stage 2 (`curriculum`)**: continue *that same policy* (weights and observation statistics of the same seed)
@@ -137,3 +154,35 @@ Single tools: `python -m src.visualize_env --all_categories`, `python -m src.vis
 `python -m src.plotting --runs_dir runs/experiments --space_dim 2`. The comparison figures and the report draw only
 `cbf` (CBF-RL) and `cbf_adaptive` (CBF-RL + adaptive curriculum) by default; the first method is the reference of the
 report's differences. Choose others with `--methods rl cbf cbf_adaptive cbf_adaptive_pref`.
+
+
+## Parallel training, paper-matched settings and cluster scripts
+
+New files (see `DIAGNOSIS.md` for the analysis behind them and for the open stall problem of the paper preset):
+
+| file | purpose |
+|---|---|
+| `src/vector_env.py` | N environments stepped together with NumPy (`VectorizedCBFNavEnv`), identical to `CBFNavEnv` (tested in 2D and 3D) |
+| `train_parallel.py` | PPO on `--num_envs` parallel environments; `--reward_preset project|paper`; `--curriculum uniform|fixed|adaptive|learnability` |
+| `src/continuous_curriculum.py` | continuous-difficulty, learnability-based curriculum (`LearnabilityCurriculum`) |
+| `src/pool_analysis.py`, `diagnose_task_pool.py` | task-pool diagnostics (feasibility ceiling, path tortuosity, learning-free baseline, signal checks) |
+| `sample_efficiency_report.py` | AUC, steps-to-level and final success with Welch tests across seeds |
+| `run_parallel_experiments.sbatch` | job array 5 methods x seeds with `train_parallel.py` |
+| `run_cbf_weight_sweep.sbatch` | job array: CBF reward weight x imitation loss x seeds |
+| `run_diagnostics.sh`, `smoke_test.sh` | diagnostics report; 3-minute installation check |
+
+Quick start on the cluster (after creating `.venv` and installing `requirements.txt`):
+
+```bash
+bash smoke_test.sh                              # unit tests + tiny parallel runs
+mkdir -p logs runs
+sbatch run_cbf_weight_sweep.sbatch              # find a reward balance that does not stall
+sbatch run_parallel_experiments.sbatch          # 5 methods x 5 seeds (--array=0-49 for 10 seeds)
+bash analyze_runs.sh runs/parallel/project/dim2
+bash run_diagnostics.sh runs/parallel/project/dim2 cbf cbf_adaptive
+```
+
+Environment variables of the sbatch files: `DEVICE`, `REWARD_PRESET`, `SPACE_DIM`, `NUM_ENVS`, `ROLLOUT_HORIZON`,
+`TOTAL_STEPS`, `EVAL_EVERY`, `EVAL_EPISODES`, `FINAL_EVAL_EPISODES`, `RUN_TAG`, `EXTRA_FLAGS` (passed through
+`--export=ALL,NAME=value`).
+`train.py` and `run_experiments.sbatch` preserve the single-environment training setup by default.
