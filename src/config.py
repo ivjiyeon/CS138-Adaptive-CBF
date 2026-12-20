@@ -136,6 +136,7 @@ class EnvConfig:
             stall_speed_fraction * max_speed. 0.0 disables the term.
         stall_speed_fraction: Speed (as a fraction of max_speed) below which the robot counts as stalled.
     """
+    policy_memory: bool = False
     space_dim: int = 2
     world_size: float = 10.0
     time_step: float = 0.1

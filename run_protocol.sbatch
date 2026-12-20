@@ -20,7 +20,7 @@ export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
 export MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
 
 cd "${SLURM_SUBMIT_DIR}"
-source .venv/bin/activate
+if [ -f .venv/bin/activate ]; then source .venv/bin/activate; fi
 
 # ---------------------------------------------------------------- how to run
 #   mkdir -p logs runs
@@ -46,7 +46,7 @@ COMMON_FLAGS="--seed ${SEED} --space_dim ${SPACE_DIM} --safety ${SAFETY} \
     --stage1_steps ${STAGE1_STEPS} --stage2_steps ${STAGE2_STEPS} --stage2_curriculum ${STAGE2_CURRICULUM} \
     --eval_every ${EVAL_EVERY} --eval_episodes ${EVAL_EPISODES} --final_episodes 200"
 
-python run_protocol.py --mode train --policy sparse_only ${COMMON_FLAGS}   # stage 1
-python run_protocol.py --mode train --policy curriculum  ${COMMON_FLAGS}   # stage 2 (warm start from stage 1)
+python -m src.run_protocol --mode train --policy sparse_only ${COMMON_FLAGS}   # stage 1
+python -m src.run_protocol --mode train --policy curriculum  ${COMMON_FLAGS}   # stage 2 (warm start from stage 1)
 
 echo "Done."

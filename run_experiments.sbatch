@@ -38,7 +38,7 @@ export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
 export MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
 
 cd "${SLURM_SUBMIT_DIR}"
-source .venv/bin/activate
+if [ -f .venv/bin/activate ]; then source .venv/bin/activate; fi
 
 # ---------------------------------------------------------------- experiment settings
 SPACE_DIM="${SPACE_DIM:-2}"            # 2 or 3 (override with --export=ALL,SPACE_DIM=3)
@@ -67,7 +67,7 @@ echo "Job ${SLURM_JOB_ID} task ${SLURM_ARRAY_TASK_ID}: ${RUN_NAME}, seed ${SEED}
 echo "Output directory: ${OUTPUT_DIR}"
 
 # ---------------------------------------------------------------- train + final evaluation
-python train.py ${METHOD_FLAGS} \
+python -m src.train ${METHOD_FLAGS} \
     --space_dim "${SPACE_DIM}" \
     --device "${DEVICE}" \
     --seed "${SEED}" \
@@ -79,7 +79,7 @@ python train.py ${METHOD_FLAGS} \
 # Final per-category table (filter on/off, seen and held-out) saved next to the model.
 # final_evaluation.csv is read by the comparison plots. Figures, LaTeX tables and trajectory
 # visualizations are created afterwards by analyze_runs.sh (in results/experiments/...).
-python evaluate.py --checkpoint "${OUTPUT_DIR}/model.pt" --episodes 200 \
+python -m src.evaluate --checkpoint "${OUTPUT_DIR}/model.pt" --episodes 200 \
     --output_csv "${OUTPUT_DIR}/final_evaluation.csv" \
     --skip_figures \
     > "${OUTPUT_DIR}/final_evaluation.txt"

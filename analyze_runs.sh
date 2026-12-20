@@ -34,7 +34,7 @@
 # Set PYTHON=/path/to/python to use a specific interpreter.
 
 set -u
-source .venv/bin/activate
+if [ -f .venv/bin/activate ]; then source .venv/bin/activate; fi
 
 PYTHON="${PYTHON:-python}"
 EPISODES=200
@@ -70,7 +70,7 @@ if [ -z "${TARGET}" ]; then
     print_usage >&2
     exit 1
 fi
-if [ ! -f "train.py" ] || [ ! -d "src" ]; then
+if [ ! -f "src/train.py" ] || [ ! -d "src" ]; then
     echo "Run this script from the project root (the folder containing train.py and src/)." >&2
     exit 1
 fi
@@ -127,7 +127,7 @@ while IFS= read -r checkpoint; do
     if [ "${SKIP_EVAL}" = 0 ]; then
         reuse_flag="--reuse_csv"
         if [ "${FORCE_EVAL}" = 1 ]; then reuse_flag=""; fi
-        run_step "evaluation of ${run_dir}" "${PYTHON}" evaluate.py \
+        run_step "evaluation of ${run_dir}" "${PYTHON}" -m src.evaluate \
             --checkpoint "${checkpoint}" --episodes "${EPISODES}" \
             --output_csv "${run_dir}/final_evaluation.csv" ${reuse_flag} \
             --results_dir "${run_results_dir}"
@@ -157,10 +157,13 @@ if [ "${SKIP_PLOTS}" = 0 ]; then
         echo ""
         echo "=== ${dimension_dir}  ->  ${dimension_results_dir}"
         if [ "$(basename "${parent_dir}")" = "protocol" ]; then
-            run_step "protocol report for ${dimension_dir}" "${PYTHON}" run_protocol.py --mode report \
+            run_step "protocol report for ${dimension_dir}" "${PYTHON}" -m src.run_protocol --mode report \
                 --space_dim "${space_dim}" --runs_dir "${parent_dir}" \
                 --results_dir "${dimension_results_dir}" --final_episodes "${EPISODES}"
         else
+            if [ -d "${dimension_dir}/cbf_learnability" ]; then
+                run_step "continuous sweep" "${PYTHON}" -m src.sweep "${dimension_dir}"
+            fi
             run_step "comparison plots for ${dimension_dir}" "${PYTHON}" -m src.plotting \
                 --runs_dir "${parent_dir}" --space_dim "${space_dim}" \
                 --results_dir "${dimension_results_dir}" --final_episodes "${EPISODES}"

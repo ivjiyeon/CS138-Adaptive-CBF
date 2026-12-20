@@ -39,7 +39,7 @@ def load_trained_policy(checkpoint_path):
         env: CBFNavEnv built from the stored EnvConfig (all categories, incl. held-out).
     """
     import torch
-    checkpoint = torch.load(checkpoint_path, weights_only=False)
+    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
     env = CBFNavEnv(EnvConfig(**checkpoint["env_config"]))
     agent, _env_config = PPOAgent.load(checkpoint_path, env.observation_space.shape[0],
                                        env.action_space.shape[0])

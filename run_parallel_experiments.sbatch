@@ -6,8 +6,8 @@
 # Submit (from the project root):
 #   mkdir -p logs runs
 #   sbatch run_parallel_experiments.sbatch                                   # project reward settings
-#   sbatch --export=ALL,REWARD_PRESET=paper run_parallel_experiments.sbatch  # paper settings -> runs/parallel/paper/
-#   sbatch --export=ALL,SPACE_DIM=3 run_parallel_experiments.sbatch          # 3D
+#   sbatch --export=ALL,REWARD_PRESET=paper run_parallel_experiments.sbatch  # paper settings -> runs/parallel/paper_memory_pool/
+#   sbatch --export=ALL,SPACE_DIM=3,EXTRA_FLAGS="--matched_pool --policy_memory" run_parallel_experiments.sbatch          # 3D
 #   sbatch --array=0-1 run_parallel_experiments.sbatch                       # seed 0 only
 #   sbatch --array=0-19 run_parallel_experiments.sbatch                      # 10 seeds
 #   sbatch --export=ALL,NUM_ENVS=1024,ROLLOUT_HORIZON=8 run_parallel_experiments.sbatch   # more parallel envs
@@ -15,8 +15,8 @@
 #
 # Outputs: runs/parallel/<REWARD_PRESET><RUN_TAG>/dim<D>/<method>/seed<N>/  (model.pt, metrics.csv, train_losses.csv,
 # final_evaluation.csv/.txt). Afterwards (login node):
-#   bash analyze_runs.sh runs/parallel/paper/dim2
-#   python sample_efficiency_report.py --runs_dir runs/parallel/paper/dim2 --methods cbf cbf_learnability
+#   bash analyze_runs.sh runs/parallel/paper_memory_pool/dim2
+#   python -m src.sample_efficiency_report --runs_dir runs/parallel/paper_memory_pool/dim2 --methods cbf cbf_learnability
 #
 # PPO policy inference and optimization run on the allocated GPU; NumPy vectorized environments stay on CPU.
 # TODO: edit the partition / account lines and the environment setup block for your cluster.
@@ -41,7 +41,7 @@ export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
 export MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
 
 cd "${SLURM_SUBMIT_DIR}"
-source .venv/bin/activate
+if [ -f .venv/bin/activate ]; then source .venv/bin/activate; fi
 
 # ---------------------------------------------------------------- experiment settings
 SPACE_DIM="${SPACE_DIM:-2}"                      # 2 or 3
@@ -53,8 +53,8 @@ TOTAL_STEPS="${TOTAL_STEPS:-${DEFAULT_STEPS}}"   # environment steps per run
 EVAL_EVERY="${EVAL_EVERY:-20}"                   # PPO updates between evaluations (20 * 8192 = every ~164k steps)
 EVAL_EPISODES="${EVAL_EPISODES:-10}"             # episodes per category per evaluation during training
 FINAL_EVAL_EPISODES="${FINAL_EVAL_EPISODES:-200}"  # episodes per category in the final evaluation table
-RUN_TAG="${RUN_TAG:-}"                           # suffix of the output folder, e.g. _imit0
-EXTRA_FLAGS="${EXTRA_FLAGS:-}"                   # any extra train_parallel.py flags
+RUN_TAG="${RUN_TAG:-_memory_pool}"                           # suffix of the output folder, e.g. _imit0
+EXTRA_FLAGS="${EXTRA_FLAGS:---matched_pool --policy_memory --structured_fraction 0.5}"                   # any extra train_parallel.py flags
 DEVICE="${DEVICE:-cuda}"                          # set DEVICE=cpu to run PPO on CPU instead
 
 NUM_METHODS=2
@@ -76,7 +76,7 @@ echo "Job ${SLURM_JOB_ID} task ${SLURM_ARRAY_TASK_ID}: ${RUN_NAME}, seed ${SEED}
 echo "Output directory: ${OUTPUT_DIR}"
 
 # ---------------------------------------------------------------- train + final evaluation
-python train_parallel.py ${METHOD_FLAGS} ${EXTRA_FLAGS} \
+python -m src.train_parallel ${METHOD_FLAGS} ${EXTRA_FLAGS} \
     --device "${DEVICE}" \
     --reward_preset "${REWARD_PRESET}" \
     --num_envs "${NUM_ENVS}" \
@@ -89,7 +89,7 @@ python train_parallel.py ${METHOD_FLAGS} ${EXTRA_FLAGS} \
     --out "${OUTPUT_DIR}"
 
 # Final per-category table (filter on/off, seen and held-out); read by the comparison plots.
-python evaluate.py --checkpoint "${OUTPUT_DIR}/model.pt" --episodes "${FINAL_EVAL_EPISODES}" \
+python -m src.evaluate --checkpoint "${OUTPUT_DIR}/model.pt" --episodes "${FINAL_EVAL_EPISODES}" \
     --output_csv "${OUTPUT_DIR}/final_evaluation.csv" \
     --skip_figures \
     > "${OUTPUT_DIR}/final_evaluation.txt"

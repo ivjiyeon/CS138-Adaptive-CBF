@@ -55,6 +55,7 @@ class VectorizedCBFNavEnv:
 
         self.action_dim = self.space_dim + int(self.config.adaptive_safety)
         self.observation_dim = self.space_dim + self.config.num_observed_obstacles * (self.space_dim + 2)
+        self.observation_dim += self.space_dim * self.config.policy_memory
         half_world = self.config.world_size / 2
         self.half_world = half_world
 
@@ -76,6 +77,9 @@ class VectorizedCBFNavEnv:
         self.episode_violation_sum = np.zeros(num_envs)
         self.episode_intervention_sum = np.zeros(num_envs)
         self.observations = np.zeros((num_envs, self.observation_dim), dtype=np.float32)
+        self.previous_controls = np.zeros_like(self.positions)
+        self.structured_fraction = 0.0
+        self.families = ["random"] * num_envs
         self.reset_all()
 
     # ------------------------------------------------------------------ reset
@@ -114,11 +118,30 @@ class VectorizedCBFNavEnv:
         """
         for env_index in np.asarray(env_indices, dtype=int):
             category, label = self.category_sampler(int(env_index))
-            self._sample_layout(int(env_index), category)
+            if self.structured_fraction and self.random_generator.random() < self.structured_fraction:
+                from src.layouts import structured_layout
+                family, route, centers, radii = structured_layout(self.random_generator, self.config, category)
+                self.load_layout(env_index, route[0], route[-1], centers, radii, category.noise_std)
+                self.families[env_index] = family
+            else:
+                self.families[env_index] = "random"
+                for attempt in range(100):
+                    self._sample_layout(int(env_index), category)
+                    if not self.structured_fraction:
+                        break
+                    from src.layouts import has_clear_route
+                    valid = self.obstacle_valid[env_index]
+                    if has_clear_route(self.positions[env_index], self.goal_positions[env_index],
+                                       self.obstacle_centers[env_index, valid],
+                                       self.obstacle_radii[env_index, valid], self.config):
+                        break
+                else:
+                    raise RuntimeError("Could not certify a feasible random training layout")
             self.episode_labels[env_index] = label
             self.episode_category_names[env_index] = category.name
         indices = np.asarray(env_indices, dtype=int)
         if len(indices):
+            self.previous_controls[indices] = 0
             self.step_counts[indices] = 0
             self.path_lengths[indices] = 0.0
             self.ever_violated[indices] = False
@@ -211,6 +234,7 @@ class VectorizedCBFNavEnv:
         self.noise_stds[env_index] = noise_std
         self.start_goal_distances[env_index] = float(np.linalg.norm(np.asarray(goal) - np.asarray(start)))
         indices = np.array([env_index])
+        self.previous_controls[indices] = 0
         self.step_counts[indices] = 0
         self.path_lengths[indices] = 0.0
         self.ever_violated[indices] = False
@@ -254,7 +278,10 @@ class VectorizedCBFNavEnv:
             features[:, :slots_available, space_dim + 1] = np.where(
                 nearest_valid, nearest_surface / world_size, 1.0)
         goal_offsets = (self.goal_positions[env_indices] - self.positions[env_indices]) / config.world_size
-        return np.concatenate([goal_offsets, features.reshape(num_rows, -1)], axis=1).astype(np.float32)
+        parts = [goal_offsets, features.reshape(num_rows, -1)]
+        if config.policy_memory:
+            parts.append(self.previous_controls[env_indices])
+        return np.concatenate(parts, axis=1).astype(np.float32)
 
     # ----------------------------------------------------------------- barrier
     def _barrier_constraints(self):
@@ -415,13 +442,14 @@ class VectorizedCBFNavEnv:
         self.episode_violation_sum += np.maximum(0.0, -min_cbf_margins)
         self.episode_intervention_sum += intervention_magnitudes
 
+        self.previous_controls[:] = executed_actions[:, :space_dim]
         terminal_observations = self._build_observations(np.arange(self.num_envs))
         done = terminated | truncated
         finished_episodes = []
         for env_index in np.flatnonzero(done):
             steps = max(int(self.step_counts[env_index]), 1)
             finished_episodes.append({
-                "env_index": int(env_index), "label": self.episode_labels[env_index],
+                "family": self.families[env_index], "env_index": int(env_index), "label": self.episode_labels[env_index],
                 "category": self.episode_category_names[env_index],
                 "violation_rate": float(self.episode_violating_steps[env_index] / steps),
                 "violation_magnitude": float(self.episode_violation_sum[env_index] / steps),

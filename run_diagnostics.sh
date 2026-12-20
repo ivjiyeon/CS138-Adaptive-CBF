@@ -9,16 +9,16 @@
 # difficulty-score informativeness, realized sampling mix, statistical power) and
 # results/diagnosis/sample_efficiency.md (AUC, steps to 50 % success, final success with Welch tests).
 set -euo pipefail
-source .venv/bin/activate
+if [ -f .venv/bin/activate ]; then source .venv/bin/activate; fi
 PYTHON="${PYTHON:-python}"
 LAYOUTS="${LAYOUTS:-200}"
-RUNS_DIR="${1:-runs/experiments/dim2}"
+RUNS_DIR="${1:-runs/parallel/project/dim2}"
 REFERENCE="${2:-cbf}"
-CHALLENGER="${3:-cbf_adaptive}"
+CHALLENGER="${3:-cbf_learnability}"
 
 mkdir -p results/diagnosis
-"${PYTHON}" diagnose_task_pool.py --layouts "${LAYOUTS:-200}" --runs_dir "${RUNS_DIR}" \
+"${PYTHON}" -m src.diagnose_task_pool --layouts "${LAYOUTS:-200}" --runs_dir "${RUNS_DIR}" \
     --methods "${REFERENCE}" "${CHALLENGER}" --output results/diagnosis/task_pool_diagnosis.md
-"${PYTHON}" sample_efficiency_report.py --runs_dir "${RUNS_DIR}" --methods "${REFERENCE}" "${CHALLENGER}" rl \
+"${PYTHON}" -m src.sample_efficiency_report --runs_dir "${RUNS_DIR}" --methods "${REFERENCE}" "${CHALLENGER}" \
     --level 0.5 --output results/diagnosis/sample_efficiency.md
 echo "Wrote results/diagnosis/task_pool_diagnosis.md and results/diagnosis/sample_efficiency.md"

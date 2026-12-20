@@ -12,7 +12,7 @@
 #   mkdir -p logs runs
 #   sbatch run_cbf_weight_sweep.sbatch
 # Results: runs/sweep/w<weight>_imit<coef>/seed<N>/. Compare them with
-#   python sample_efficiency_report.py --runs_dir runs/sweep --methods w0.5_imit0.5 w1_imit0.5 w2_imit0.5 w5_imit0.5 \
+#   python -m src.sample_efficiency_report --runs_dir runs/sweep --methods w0.5_imit0.5 w1_imit0.5 w2_imit0.5 w5_imit0.5 \
 #       w0.5_imit0 w1_imit0 w2_imit0 w5_imit0
 #
 # TODO: edit the partition / account lines and the environment setup block for your cluster.
@@ -35,7 +35,7 @@ export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
 export MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
 
 cd "${SLURM_SUBMIT_DIR}"
-source .venv/bin/activate
+if [ -f .venv/bin/activate ]; then source .venv/bin/activate; fi
 
 TOTAL_STEPS="${TOTAL_STEPS:-2000000}"
 NUM_ENVS="${NUM_ENVS:-256}"
@@ -53,12 +53,12 @@ OUTPUT_DIR="runs/sweep/w${WEIGHT}_imit${IMITATION}/seed${SEED}"
 mkdir -p "${OUTPUT_DIR}"
 echo "Job ${SLURM_JOB_ID} task ${SLURM_ARRAY_TASK_ID}: cbf_reward_weight=${WEIGHT}, filter_imitation_coef=${IMITATION}, seed ${SEED}"
 
-python train_parallel.py --safety cbf --curriculum uniform --reward_preset project \
+python -m src.train_parallel --safety cbf --curriculum uniform --reward_preset project \
     --cbf_reward_weight "${WEIGHT}" --filter_imitation_coef "${IMITATION}" \
     --num_envs "${NUM_ENVS}" --total_steps "${TOTAL_STEPS}" --seed "${SEED}" \
     --eval_every 20 --eval_episodes 10 --out "${OUTPUT_DIR}"
 
-python evaluate.py --checkpoint "${OUTPUT_DIR}/model.pt" --episodes "${FINAL_EVAL_EPISODES}" \
+python -m src.evaluate --checkpoint "${OUTPUT_DIR}/model.pt" --episodes "${FINAL_EVAL_EPISODES}" \
     --output_csv "${OUTPUT_DIR}/final_evaluation.csv" --skip_figures \
     > "${OUTPUT_DIR}/final_evaluation.txt"
 echo "Done."

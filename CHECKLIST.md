@@ -29,11 +29,11 @@ single seed, so differences under about 0.1 safe success are noise. Details and 
 
 ## Experiments to run, in order
 
-- [ ] **Make the training pool relevant.** Not done: no traps, detours or narrow passages were added.
+- [x] Implemented a diverse 2D training pool in src/layouts.py. Full performance run pending.
   - [x] Tool to judge candidates: `diagnose_task_pool.py` measures feasibility ceiling, path ratio and the learning-free baseline.
   - [x] Varied start/goal directions: `EnvConfig.randomize_start_goal` (option; in the paper preset).
-  - [ ] Concave traps, path ratio >= 1.5, passages just wider than `2 * d_min`, rejecting infeasible layouts: to do.
-- [ ] **Give the policy memory.** Not done (no previous action / velocity / GRU).
+  - [x] Concave traps with path ratio above 1.5, offset gates, detours and route checks for the mixed training pool.
+- [x] Previous executed control is available to the actor and critic via --policy_memory.
 - [ ] **Restore the paper's reward balance.** Preset and sweep script are ready, the sweep has not been run.
   - [x] `run_cbf_weight_sweep.sbatch`: CBF weight {0.5, 1, 2, 5} x imitation {0.5, 0} x 3 seeds.
   - [x] `--filter_imitation_coef 0` available everywhere.

@@ -173,7 +173,7 @@ def build_experiments_report(runs_by_method, runs_dir, space_dim, final_episodes
 
     # ---- overall
     lines += ["## 1. Overall - average over categories", ""]
-    for group_title, group_names in (("trained-on categories", trained_names), ("held-out categories", heldout_names)):
+    for group_title, group_names in (("reference categories", trained_names), ("held-out categories", heldout_names)):
         for filter_state in ("off", "on"):
             lines += [f"Filter {filter_state}, {group_title} ({', '.join(group_names)}):", ""]
             body = [[method_label(name)] + [format_mean_std(category_average(results[name], group_names, filter_state, metric))
@@ -184,7 +184,7 @@ def build_experiments_report(runs_by_method, runs_dir, space_dim, final_episodes
     # ---- differences with p-values
     if len(method_names) > 1:
         lines += ["## 2. Difference to the reference (per-seed averages over the category group)", ""]
-        for group_title, group_names in (("trained-on categories", trained_names), ("held-out categories", heldout_names)):
+        for group_title, group_names in (("reference categories", trained_names), ("held-out categories", heldout_names)):
             for filter_state in ("off", "on"):
                 lines += [f"Filter {filter_state}, {group_title}:", ""]
                 body = []
@@ -234,13 +234,8 @@ def build_experiments_report(runs_by_method, runs_dir, space_dim, final_episodes
               "little power, and many comparisons are shown, so single small p-values are expected by chance.",
               "- The pooled CBF violation rate depends on the outcome mix and is not comparable between filter off "
               "and on (see CHANGES.md section 4); 'near obstacles' normalizes for exposure.",
-              "- In the learning-curve figures 'seen' means categories trained on and 'heldout' means categories "
-              "never trained on; learning_curve_training.png shows the trained-on ones only.",
-              "- Collision rate with the filter on is close to zero by construction; the filter-on failures are "
-              "mostly timeouts.",
-              "- Training rewards (rewards.png) are collected on each method's own category mix: an adaptive "
-              "curriculum trains more on harder categories, so a lower training reward is expected and does not "
-              "mean a worse policy. Compare methods on the fixed-layout final evaluation instead."]
+              "- Seen denotes the fixed reference suite. Continuous policies sample interpolated tasks.",
+              "- Training rewards depend on the sampled tasks. Compare policies on shared evaluations."]
     return lines
 
 

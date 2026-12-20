@@ -45,6 +45,7 @@ class CBFNavEnv(gym.Env):
         action_dim = self.space_dim + int(self.config.adaptive_safety)
         observation_dim = self.space_dim + self.config.num_observed_obstacles * (self.space_dim + 2)
         self.action_space = spaces.Box(-1.0, 1.0, (action_dim,), np.float32)
+        observation_dim += self.space_dim * self.config.policy_memory
         self.observation_space = spaces.Box(-np.inf, np.inf, (observation_dim,), np.float32)
 
     # ------------------------------------------------------------------ reset
@@ -72,6 +73,7 @@ class CBFNavEnv(gym.Env):
             self.category_index = options.get("category", 0)
             self.category = self.categories[self.category_index]
         self._sample_layout()
+        self.previous_control = np.zeros(self.space_dim)
         self.step_count = 0
         self.ever_violated = False   # becomes True once the robot enters the unsafe set {h < 0}
         self.path_length = 0.0
@@ -157,7 +159,7 @@ class CBFNavEnv(gym.Env):
                 obstacle_features[slot_index, self.space_dim + 1] = surface_distances[obstacle_index] / world_size
 
         goal_offset = (self.goal_position - self.position) / world_size
-        return np.concatenate([goal_offset, obstacle_features.ravel()]).astype(np.float32)
+        return np.concatenate([goal_offset, obstacle_features.ravel(), self.previous_control if config.policy_memory else []]).astype(np.float32)
 
     def _min_clearance(self):
         """Distance from the robot to the nearest obstacle surface (negative = inside).
@@ -226,6 +228,7 @@ class CBFNavEnv(gym.Env):
         executed_control = safe_control if self.apply_filter else raw_control
         intervention_magnitude = float(np.sum((raw_control - safe_control) ** 2))
 
+        self.previous_control = executed_control / config.max_speed
         # Dynamics: x_dot = u + disturbance
         previous_goal_distance = np.linalg.norm(self.goal_position - self.position)
         if self.category.noise_std > 0:

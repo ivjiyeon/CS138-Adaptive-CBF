@@ -71,7 +71,7 @@ class LearnabilityCurriculum:
             anchors: DifficultyAnchors. Defines what difficulty 0 and 1 mean.
             num_bins: int. Number of equal-width difficulty bins.
             window_size: int. Most recent episodes kept per bin for the success estimate.
-            uniform_mix: float in [0, 1). Share of episodes sampled uniformly over bins (exploration and a
+            uniform_mix: float in [0, 1]. Share of episodes sampled uniformly over bins (exploration and a
                 guard against forgetting mastered difficulties).
             prior_successes: float. Pseudo-count of successes added to every bin (Beta prior); with the failure
                 pseudo-count it makes unvisited bins look 50 % learnable so they get explored.
