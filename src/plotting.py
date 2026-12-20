@@ -8,7 +8,7 @@ Used by evaluate.py (per-run report), run_protocol.py (protocol figure) and as a
 
 Files written for a dim<D> results folder:
     learning_curve_training.png   safe success / collision / violation rate on the TRAINING categories vs. steps
-    category_rates.png              final-evaluation safe success and collision rate per category (CBF filter OFF)
+    category_rates.png              final-evaluation safe success and collision rate per category (selected filter)
     rewards.png                   total reward per step (task + CBF terms) vs. training steps
     heldout_generalization.png    final performance on each never-trained-on category (200-episode evaluation)
     curriculum_behavior.png       sampling probabilities and per-category violation rate over time
@@ -17,7 +17,7 @@ Files written for a dim<D> results folder:
     training_losses.png           PPO policy / value loss, entropy, KL, clip fraction, rewards
     evaluation_losses.png         critic loss, episode return and CBF penalty
     summary.csv                   final mean +- std of the main metrics per method
-    experiments_report.md         Markdown report (tables, differences, p-values), see src/report.py
+    experiments_report.md         Markdown report (tables, differences, p-values), see src/legacy/report.py
 
 Per-run evaluation report (plot_evaluation / write_latex_table) and the protocol comparison
 (plot_protocol_comparison) are written by evaluate.py and run_protocol.py.
@@ -44,6 +44,7 @@ METHOD_LABELS = {
     "cbf_fixed": "CBF-RL + fixed curriculum",
     "cbf_adaptive": "CBF-RL + adaptive curriculum",
     "cbf_learnability": "CBF + continuous learnability",
+    "cbf_progress": "CBF-aware learning progress",
     "cbf_adaptive_pref": "CBF-RL + adaptive curriculum + adaptive safety",
     "sparse_only": "Stage 1: sparse only",
     "curriculum": "Stage 2: + adaptive curriculum (continued from stage 1)",
@@ -129,8 +130,12 @@ def discover_runs(runs_dir, space_dim, method_names=None):
                 continue
             final_path = os.path.join(seed_directory, "final_evaluation.csv")
             losses_path = os.path.join(seed_directory, "train_losses.csv")
+            stage_path = os.path.join(seed_directory, "curriculum.csv")
             probe = os.path.join(seed_directory, "difficulty.csv")
+            on_probe = os.path.join(seed_directory, "difficulty_on.csv")
             run_list.append({
+                "stages": read_metrics_csv(stage_path) if os.path.isfile(stage_path) else None,
+                "on_probe": read_metrics_csv(on_probe) if os.path.isfile(on_probe) else None,
                 "probe": read_metrics_csv(probe) if os.path.isfile(probe) else None,
                 "seed": os.path.basename(seed_directory),
                 "metrics": read_metrics_csv(metrics_path),
@@ -161,9 +166,11 @@ def method_color(method_name):
         RGBA tuple. A stable color so the same method looks identical in every figure.
     """
     fixed_colors = {
+        "cbf_progress": "#278456",
         "cbf": "#166690",
         "cbf_learnability": "#cd571e",
-        "cbf_adaptive": "tab:blue",
+        "cbf_adaptive": "#bf501f",
+        "cbf_fixed": "#308458",
         "sparse_only": "tab:orange",
         "curriculum": "tab:blue",
     }  # same as the protocol bars
@@ -261,11 +268,15 @@ def final_group_mean(final_rows, split, filter_state, metric_name):
 
 
 # ====================================================================== plot 1
+def selected_filter(runs_by_method):
+    return next(iter(runs_by_method.values()))[0].get("filter_state", "off")
+
+
 def plot_learning_curves(runs_by_method, space_dim, results_dir, split="seen"):
     """Learning curves on the TRAINING categories: safe success, collision rate, CBF violation rate.
 
     Lines are the mean over seeds, shaded bands are +-1 standard deviation. Values come from the
-    UNFILTERED policy evaluated periodically during training on the categories it is trained on
+    selected policy evaluated periodically during training on the categories it is trained on
     (the "seen" columns of metrics.csv). Held-out categories are shown in heldout_generalization.png.
 
     Args:
@@ -295,7 +306,7 @@ def plot_learning_curves(runs_by_method, space_dim, results_dir, split="seen"):
         format_steps_axis(axis)
         axis.set_xlabel("training environment steps")
     axes[0].legend(fontsize=8, loc="best")
-    figure.suptitle(f"Learning curves on {suite} categories ({space_dim}D, unfiltered policy, "
+    figure.suptitle(f"Learning curves on {suite} categories ({space_dim}D, filter {selected_filter(runs_by_method)}, "
                     f"mean +- std over seeds)")
     figure.tight_layout()
     return save_figure(figure, results_dir, "learning_curve_training.png" if split == "seen" else "learning_curve_heldout.png")
@@ -356,9 +367,9 @@ def final_values_per_seed(run_list, category_name, filter_state, metric_name):
 
 
 def plot_heldout_generalization(runs_by_method, space_dim, results_dir):
-    """Grouped bars: safe success and CBF violation rate on each held-out category (filter off).
+    """Grouped bars: safe success and CBF violation rate on each held-out category (selected filter).
 
-    Uses final_evaluation.csv (many episodes per category on fixed layouts, raw policy action) when
+    Uses final_evaluation.csv (many episodes per category on fixed layouts) when
     every run has one. Otherwise it falls back to the LAST periodic evaluation of metrics.csv, which
     only uses a few episodes per category and is therefore much noisier. Error bars are the
     standard deviation over seeds.
@@ -384,7 +395,7 @@ def plot_heldout_generalization(runs_by_method, space_dim, results_dir):
             means, stds = [], []
             for category_name in category_names:
                 if use_final_evaluation:
-                    final_values = final_values_per_seed(run_list, category_name, "off", metric_name)
+                    final_values = final_values_per_seed(run_list, category_name, selected_filter(runs_by_method), metric_name)
                 else:
                     final_values = [run["metrics"][f"{metric_name}_{category_name}"][-1] for run in run_list]
                 means.append(np.mean(final_values))
@@ -401,7 +412,7 @@ def plot_heldout_generalization(runs_by_method, space_dim, results_dir):
             axis.set_ylim(0, max(0.1, 1.4 * max(bar.get_height() + 0.04 for bar in axis.patches)))
         axis.grid(axis="y", alpha=0.3)
     axes[0].legend(fontsize=8, loc="best")
-    source = ("final evaluation, 200 episodes per category, filter off" if use_final_evaluation
+    source = (f"final evaluation, filter {selected_filter(runs_by_method)}" if use_final_evaluation
               else "last periodic evaluation (few episodes, noisy)")
     figure.suptitle(f"Generalization to held-out environments ({space_dim}D, {source}; mean +- std over seeds)")
     figure.tight_layout()
@@ -409,7 +420,7 @@ def plot_heldout_generalization(runs_by_method, space_dim, results_dir):
 
 
 def plot_category_rates(runs_by_method, space_dim, results_dir):
-    """Final-evaluation safe success and collision rate per category with the CBF filter OFF.
+    """Final-evaluation safe success and collision rate per category with the selected CBF filter setting.
 
     Columns: safe success rate, collision rate. Bars: one per method; error bars are the standard
     deviation over seeds; held-out categories are shaded gray.
@@ -431,7 +442,7 @@ def plot_category_rates(runs_by_method, space_dim, results_dir):
     figure, axes = plt.subplots(1, len(metric_panels), figsize=(15, 4.6), squeeze=False)
     num_methods = len(runs_by_method)
     bar_width = 0.8 / num_methods
-    filter_state = "off"
+    filter_state = selected_filter(runs_by_method)
     for column_index, (metric_name, metric_title) in enumerate(metric_panels):
         axis = axes[0, column_index]
         for method_index, (method_name, run_list) in enumerate(runs_by_method.items()):
@@ -447,7 +458,7 @@ def plot_category_rates(runs_by_method, space_dim, results_dir):
                 axis.axvspan(position - 0.5, position + 0.5, color="gray", alpha=0.12)
         axis.set_xticks(np.arange(len(category_names)))
         axis.set_xticklabels(category_names, rotation=30, ha="right", fontsize=8)
-        axis.set_title(f"{metric_title}\nCBF filter OFF", fontsize=10)
+        axis.set_title(f"{metric_title}\nCBF filter {filter_state.upper()}", fontsize=10)
         if metric_name == "safe_success":
             axis.set_ylim(0, 1.05)
         else:
@@ -463,7 +474,7 @@ def plot_category_rates(runs_by_method, space_dim, results_dir):
 
 def plot_rate_figures(runs_by_method, space_dim, results_dir):
     if not all(run.get("probe") for runs in runs_by_method.values() for run in runs):
-        print("Run python -m src.sweep on the dimension directory for continuous rates.")
+        print("Run python -m src.diagnostics.sweep on the dimension directory for continuous rates.")
         return
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.4), layout="constrained")
     for axis, key, title in zip(axes, ["safe_success", "collision_rate"], ["Safe success", "Collision"]):
@@ -476,7 +487,7 @@ def plot_rate_figures(runs_by_method, space_dim, results_dir):
         axis.set(xlim=(0,1), ylim=(0,1), xlabel="Difficulty", ylabel="Rate", title=title)
         axis.grid(alpha=.2)
         axis.legend(fontsize=9)
-    fig.suptitle(f"Continuous difficulty sweep · {space_dim}D · filter off · mean ± SD across seeds")
+    fig.suptitle(f"Continuous difficulty sweep · {space_dim}D · filter {selected_filter(runs_by_method)} · mean ± SD across seeds")
     return save_figure(fig, results_dir, "rate_figures.png")
 
 
@@ -522,7 +533,31 @@ def plot_rewards(runs_by_method, space_dim, results_dir, smoothing_window=5):
 
 
 # ====================================================================== plot 3
+def plot_stages(runs_by_method, results_dir):
+    """Compare the requested episode mix to the actual fraction of PPO steps."""
+    fig, axes = plt.subplots(len(runs_by_method), 2, figsize=(11, 2.7*len(runs_by_method)),
+                             squeeze=False, layout="constrained")
+    colors = ("#276e83", "#e4ae43", "#a84439")
+    for (name, runs), (left, right) in zip(runs_by_method.items(), axes):
+        steps = runs[0]["stages"]["step"]
+        tiers = ("easy","medium","hard")
+        mix = np.mean([[r["stages"]["prob_"+tier] for tier in tiers] for r in runs], axis=0)
+        left.stackplot(steps, mix, colors=colors, labels=tiers, step="post")
+        left.set_ylabel(method_label(name), fontsize=9)
+        left.set(xlabel="Training steps", ylim=(0,1))
+        format_steps_axis(left)
+        totals = np.array([[r["metrics"][f"steps_difficulty_bin{i}"][-1] for i in range(9)] for r in runs])
+        shares = totals.reshape(len(runs),3,3).sum(axis=2)/totals.sum(axis=1,keepdims=True)
+        right.bar(tiers, shares.mean(axis=0), yerr=shares.std(axis=0), color=colors, capsize=3)
+        right.set_ylim(0,1)
+    axes[0,0].set_title("Episode sampling probability · mean over seeds")
+    axes[0,1].set_title("Share of PPO steps · mean ± SD")
+    return save_figure(fig, results_dir, "curriculum_behavior.png")
+
+
 def plot_curriculum_behavior(runs_by_method, space_dim, results_dir):
+    if all(r.get("stages") for runs in runs_by_method.values() for r in runs):
+        return plot_stages(runs_by_method, results_dir)
     prefix = "sampling_prob_difficulty_bin"
     continuous = {name: runs for name, runs in runs_by_method.items()
                   if prefix+"0" in runs[0]["metrics"]}
@@ -540,7 +575,7 @@ def plot_curriculum_behavior(runs_by_method, space_dim, results_dir):
         spread = max(.05, np.abs(ratios-1).max())
         mesh = axis.pcolormesh(steps, (np.arange(count)+.5)/count, ratios, shading="nearest",
                                cmap="RdBu_r", vmin=1-spread, vmax=1+spread)
-        axis.set(title=method_label(name), xlabel="Training steps", ylabel="Difficulty")
+        axis.set(title=method_label(name), xlabel="Training steps", ylabel="Count level" if "filter_on" in runs[0]["metrics"] else "Difficulty")
         format_steps_axis(axis)
         fig.colorbar(mesh, ax=axis, label="Probability / uniform probability")
     fig.suptitle("Sampling probabilities at evaluation checkpoints · mean across seeds")
@@ -599,7 +634,7 @@ def plot_discrete_behavior(runs_by_method, space_dim, results_dir):
                                       cmap="magma_r")
         heatmap_axis.set_yticks(range(len(category_names)))
         heatmap_axis.set_yticklabels(category_names)
-        heatmap_axis.set_title("CBF violation rate per category (unfiltered policy)")
+        heatmap_axis.set_title(f"CBF violation rate per category (filter {selected_filter(runs_by_method)})")
         figure.colorbar(heatmap, ax=heatmap_axis, label="violation rate")
         for axis in (probability_axis, heatmap_axis):
             axis.set_xlabel("training environment steps")
@@ -678,7 +713,7 @@ def plot_safety_vs_efficiency(runs_by_method, space_dim, results_dir):
     Right: goal rate vs. safe success rate (points far below the diagonal reach the goal
            but violate safety).
     One small marker per seed, one large marker per method mean. Uses the last evaluation
-    of metrics.csv (unfiltered policy, averaged over held-out categories).
+    of metrics.csv (selected policy, averaged over held-out categories).
 
     Args:
         runs_by_method: output of discover_runs.
@@ -805,7 +840,7 @@ def plot_training_losses(runs_by_method, space_dim, results_dir, smoothing_windo
 
 
 def plot_evaluation_losses(runs_by_method, space_dim, results_dir):
-    """Evaluation-time losses of the UNFILTERED policy during training.
+    """Evaluation-time losses of the selected policy during training.
 
     Columns: critic value loss (mean squared error between the critic's estimate and the discounted
     return actually obtained in evaluation episodes, log scale), mean evaluation episode return,
@@ -848,7 +883,7 @@ def plot_evaluation_losses(runs_by_method, space_dim, results_dir):
             if row_index == 1:
                 axis.set_xlabel("training environment steps")
     axes[0, 0].legend(fontsize=8, loc="best")
-    figure.suptitle(f"Evaluation losses ({space_dim}D, unfiltered policy, mean +- std over seeds)")
+    figure.suptitle(f"Evaluation losses ({space_dim}D, filter {selected_filter(runs_by_method)}, mean +- std over seeds)")
     figure.tight_layout()
     return save_figure(figure, results_dir, "evaluation_losses.png")
 
@@ -870,10 +905,14 @@ def write_summary_csv(runs_by_method, space_dim, results_dir):
     output_path = os.path.join(results_dir, "summary.csv")
     summary_rows = []
     for method_name, run_list in runs_by_method.items():
-        row = {"method": method_name, "num_seeds": len(run_list)}
+        state = selected_filter(runs_by_method)
+        final = all(run["final_rows"] for runs in runs_by_method.values() for run in runs)
+        row = {"method": method_name, "num_seeds": len(run_list), "filter": state,
+               "source": "final" if final else "checkpoint"}
         for split_prefix in ("seen", "heldout"):
             for metric_name in SUMMARY_METRICS:
-                final_values = np.array([run["metrics"][f"{split_prefix}_{metric_name}"][-1]
+                final_values = np.array([final_group_mean(run["final_rows"], split_prefix, state, metric_name)
+                                         if final else run["metrics"][f"{split_prefix}_{metric_name}"][-1]
                                          for run in run_list])
                 row[f"{split_prefix}_{metric_name}_mean"] = float(np.nanmean(final_values))
                 row[f"{split_prefix}_{metric_name}_std"] = float(np.nanstd(final_values))
@@ -1089,7 +1128,7 @@ def plot_protocol_comparison(results, space_dim, results_dir):
     return save_figure(figure, results_dir, "protocol_comparison.png")
 
 
-def make_all_plots(runs_dir, space_dim, results_dir, method_names=None, write_report=True, final_episodes=200):
+def make_all_plots(runs_dir, space_dim, results_dir, method_names=None, write_report=True, final_episodes=200, filter_state=None):
     """Load every run of one dimension and write all figures, the summary table and the report.
 
     Args:
@@ -1115,10 +1154,32 @@ def make_all_plots(runs_dir, space_dim, results_dir, method_names=None, write_re
         return []
     print("Found runs:", {method: len(run_list) for method, run_list in runs_by_method.items()})
 
+    all_runs = [r for runs in runs_by_method.values() for r in runs]
+    states = {"on" if "filter_on" in r["metrics"] else "off" for r in all_runs}
+    if filter_state is None:
+        if len(states) != 1:
+            raise ValueError("Mixed checkpoint filter states. Select a filter explicitly.")
+        filter_state = states.pop()
+    curves_available = True
+    for run in all_runs:
+        run["filter_state"] = filter_state
+        metrics = run["metrics"]
+        if filter_state == "off" and "filter_on" in metrics:
+            metrics.update({k[4:]:v for k,v in metrics.items() if k.startswith("off_")})
+        if filter_state == "on":
+            run["probe"] = run["on_probe"]
+            if "filter_on" not in metrics:
+                curves_available = False
+                if not run["final_rows"]:
+                    raise ValueError("Legacy checkpoints lack filter-on metrics and final evaluation")
+    saved_paths = []
     saved_paths = []
     plot_functions = (plot_learning_curves, plot_heldout_curves, plot_early_updates, plot_category_rates, plot_rate_figures, plot_rewards, plot_heldout_generalization,
                       plot_curriculum_behavior, plot_filter_gap, plot_safety_vs_efficiency,
                       plot_training_losses, plot_evaluation_losses)
+    if not curves_available:
+        print("No filter-on checkpoint history. Using final evaluations only.")
+        plot_functions = (plot_category_rates, plot_heldout_generalization, plot_filter_gap, plot_rate_figures)
     for plot_function in plot_functions:
         saved_path = plot_function(runs_by_method, space_dim, results_dir)
         if saved_path:
@@ -1128,7 +1189,7 @@ def make_all_plots(runs_dir, space_dim, results_dir, method_names=None, write_re
     saved_paths.append(summary_path)
     print("saved", summary_path)
     if write_report:
-        from src.report import write_experiments_report  # imported here: report.py imports this module
+        from src.legacy.report import write_experiments_report  # imported here: report.py imports this module
         report_path = write_experiments_report(runs_by_method, runs_dir, space_dim, results_dir, final_episodes)
         if report_path:
             saved_paths.append(report_path)

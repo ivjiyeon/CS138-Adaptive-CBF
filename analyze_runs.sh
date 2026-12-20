@@ -2,6 +2,7 @@
 # analyze_runs.sh - run evaluation, visualization and comparison plots for finished training runs.
 #
 # Usage (from the project root):
+#   bash analyze_runs.sh runs/parallel/project_staged/dim2  # final comparison and per-run figures
 #   bash analyze_runs.sh all                              # every run below runs/
 #   bash analyze_runs.sh runs/protocol/dim2               # one dimension folder of the protocol
 #   bash analyze_runs.sh runs/experiments                 # all dimensions of the broad experiment
@@ -70,8 +71,8 @@ if [ -z "${TARGET}" ]; then
     print_usage >&2
     exit 1
 fi
-if [ ! -f "src/train.py" ] || [ ! -d "src" ]; then
-    echo "Run this script from the project root (the folder containing train.py and src/)." >&2
+if [ ! -f "src/train_parallel.py" ] || [ ! -d "src" ]; then
+    echo "Run this script from the project root (the folder containing src/train_parallel.py)." >&2
     exit 1
 fi
 
@@ -135,7 +136,7 @@ while IFS= read -r checkpoint; do
 
     if [ "${SKIP_VISUALIZATION}" = 0 ]; then
         # shellcheck disable=SC2086  (CATEGORIES is intentionally split into separate arguments)
-        run_step "trajectory visualization of ${run_dir}" "${PYTHON}" -m src.visualize_policy \
+        run_step "trajectory visualization of ${run_dir}" "${PYTHON}" -m src.visualization.visualize_policy \
             --checkpoint "${checkpoint}" --categories ${CATEGORIES} --seed "${SEED}" \
             --results_dir "${run_results_dir}"
     fi
@@ -156,13 +157,16 @@ if [ "${SKIP_PLOTS}" = 0 ]; then
         dimension_results_dir="$(mirrored_results_dir "${dimension_dir}")"
         echo ""
         echo "=== ${dimension_dir}  ->  ${dimension_results_dir}"
-        if [ "$(basename "${parent_dir}")" = "protocol" ]; then
-            run_step "protocol report for ${dimension_dir}" "${PYTHON}" -m src.run_protocol --mode report \
+        if compgen -G "${dimension_dir}/*/seed*/curriculum.csv" >/dev/null; then
+            run_step "paired staged analysis for ${dimension_dir}" "${PYTHON}" -m src.analyze_results \
+                --dimension_dir "${dimension_dir}" --output_dir "${dimension_results_dir}"
+        elif [ "$(basename "${parent_dir}")" = "protocol" ]; then
+            run_step "protocol report for ${dimension_dir}" "${PYTHON}" -m src.legacy.run_protocol --mode report \
                 --space_dim "${space_dim}" --runs_dir "${parent_dir}" \
                 --results_dir "${dimension_results_dir}" --final_episodes "${EPISODES}"
         else
             if [ -d "${dimension_dir}/cbf_learnability" ]; then
-                run_step "continuous sweep" "${PYTHON}" -m src.sweep "${dimension_dir}"
+                run_step "continuous sweep" "${PYTHON}" -m src.diagnostics.sweep "${dimension_dir}"
             fi
             run_step "comparison plots for ${dimension_dir}" "${PYTHON}" -m src.plotting \
                 --runs_dir "${parent_dir}" --space_dim "${space_dim}" \

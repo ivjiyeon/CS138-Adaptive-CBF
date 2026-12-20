@@ -1,28 +1,26 @@
 #!/bin/bash
-# SLURM job array: 2 methods x 10 seeds = 20 independent runs of train_parallel.py (parallel environments).
-# Methods: 0 cbf   1 cbf_learnability
-# Task index = SEED * 2 + METHOD_INDEX. For 10 seeds use --array=0-19.
+# SLURM job array: 3 methods x 10 seeds = 30 independent runs of train_parallel.py (parallel environments).
+# Methods: 0 cbf   1 cbf_fixed   2 cbf_adaptive
+# Task index = SEED * 3 + METHOD_INDEX. For 10 seeds use --array=0-29.
 #
 # Submit (from the project root):
 #   mkdir -p logs runs
 #   sbatch run_parallel_experiments.sbatch                                   # project reward settings
-#   sbatch --export=ALL,REWARD_PRESET=paper run_parallel_experiments.sbatch  # paper settings -> runs/parallel/paper_memory_pool/
-#   sbatch --export=ALL,SPACE_DIM=3,EXTRA_FLAGS="--matched_pool --policy_memory" run_parallel_experiments.sbatch          # 3D
-#   sbatch --array=0-1 run_parallel_experiments.sbatch                       # seed 0 only
-#   sbatch --array=0-19 run_parallel_experiments.sbatch                      # 10 seeds
+#   sbatch --export=ALL,REWARD_PRESET=paper run_parallel_experiments.sbatch  # paper settings -> runs/parallel/paper_staged/
+#   sbatch --export=ALL,SPACE_DIM=3,EXTRA_FLAGS="--policy_memory" run_parallel_experiments.sbatch          # 3D
+#   sbatch --array=0-2 run_parallel_experiments.sbatch                       # seed 0 only
+#   sbatch --array=0-29 run_parallel_experiments.sbatch                      # 10 seeds
 #   sbatch --export=ALL,NUM_ENVS=1024,ROLLOUT_HORIZON=8 run_parallel_experiments.sbatch   # more parallel envs
-#   sbatch --export=ALL,RUN_TAG=_imit0,EXTRA_FLAGS="--filter_imitation_coef 0" run_parallel_experiments.sbatch
 #
 # Outputs: runs/parallel/<REWARD_PRESET><RUN_TAG>/dim<D>/<method>/seed<N>/  (model.pt, metrics.csv, train_losses.csv,
 # final_evaluation.csv/.txt). Afterwards (login node):
-#   bash analyze_runs.sh runs/parallel/paper_memory_pool/dim2
-#   python -m src.sample_efficiency_report --runs_dir runs/parallel/paper_memory_pool/dim2 --methods cbf cbf_learnability
 #
+#   bash analyze_runs.sh runs/parallel/project_staged/dim2
 # PPO policy inference and optimization run on the allocated GPU; NumPy vectorized environments stay on CPU.
 # TODO: edit the partition / account lines and the environment setup block for your cluster.
 
 #SBATCH --job-name=cbfrl_par
-#SBATCH --array=0-19
+#SBATCH --array=0-29
 #SBATCH --partition=gpu
 #SBATCH --gres=gpu:1
 #SBATCH --constraint="h200|h100|a100"
@@ -53,20 +51,19 @@ TOTAL_STEPS="${TOTAL_STEPS:-${DEFAULT_STEPS}}"   # environment steps per run
 EVAL_EVERY="${EVAL_EVERY:-20}"                   # PPO updates between evaluations (20 * 8192 = every ~164k steps)
 EVAL_EPISODES="${EVAL_EPISODES:-10}"             # episodes per category per evaluation during training
 FINAL_EVAL_EPISODES="${FINAL_EVAL_EPISODES:-200}"  # episodes per category in the final evaluation table
-RUN_TAG="${RUN_TAG:-_memory_pool}"                           # suffix of the output folder, e.g. _imit0
-EXTRA_FLAGS="${EXTRA_FLAGS:---matched_pool --policy_memory --structured_fraction 0.5}"                   # any extra train_parallel.py flags
+RUN_TAG="${RUN_TAG:-_staged}"                           # suffix of the output folder, e.g. _imit0
+EXTRA_FLAGS="${EXTRA_FLAGS:---policy_memory --structured_fraction 0.5}"                   # any extra train_parallel.py flags
 DEVICE="${DEVICE:-cuda}"                          # set DEVICE=cpu to run PPO on CPU instead
 
-NUM_METHODS=2
+NUM_METHODS=3
 METHOD_INDEX=$(( SLURM_ARRAY_TASK_ID % NUM_METHODS ))
 SEED=$(( SLURM_ARRAY_TASK_ID / NUM_METHODS ))
 
 # Method index -> run name and train_parallel.py flags
 case "${METHOD_INDEX}" in
   0) RUN_NAME="cbf";               METHOD_FLAGS="--safety cbf --curriculum uniform" ;;
-  1) RUN_NAME="cbf_learnability";  METHOD_FLAGS="--safety cbf --curriculum learnability" ;;
-  # 2) RUN_NAME="rl";              METHOD_FLAGS="--safety none --curriculum uniform" ;;
-  # 3) RUN_NAME="cbf_adaptive";    METHOD_FLAGS="--safety cbf --curriculum adaptive" ;;
+  1) RUN_NAME="cbf_fixed";  METHOD_FLAGS="--safety cbf --curriculum fixed" ;;
+  2) RUN_NAME="cbf_adaptive"; METHOD_FLAGS="--safety cbf --curriculum adaptive" ;;
 esac
 
 OUTPUT_DIR="runs/parallel/${REWARD_PRESET}${RUN_TAG}/dim${SPACE_DIM}/${RUN_NAME}/seed${SEED}"
@@ -76,7 +73,7 @@ echo "Job ${SLURM_JOB_ID} task ${SLURM_ARRAY_TASK_ID}: ${RUN_NAME}, seed ${SEED}
 echo "Output directory: ${OUTPUT_DIR}"
 
 # ---------------------------------------------------------------- train + final evaluation
-python -m src.train_parallel ${METHOD_FLAGS} ${EXTRA_FLAGS} \
+python -m src.train_parallel --staged_pool ${METHOD_FLAGS} ${EXTRA_FLAGS} \
     --device "${DEVICE}" \
     --reward_preset "${REWARD_PRESET}" \
     --num_envs "${NUM_ENVS}" \

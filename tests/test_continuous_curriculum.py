@@ -4,7 +4,7 @@ import unittest
 import numpy as np
 
 from src.config import Category
-from src.continuous_curriculum import DifficultyAnchors, LearnabilityCurriculum, interpolate_category
+from src.curricula.continuous_curriculum import DifficultyAnchors, LearnabilityCurriculum, interpolate_category
 
 ANCHORS = DifficultyAnchors(easiest=Category("easy", 2, (0.4, 0.8), 0.0),
                             hardest=Category("hard", 10, (0.8, 1.6), 0.3))

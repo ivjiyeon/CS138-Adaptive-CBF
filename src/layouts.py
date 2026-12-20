@@ -2,7 +2,7 @@
 import numpy as np
 
 
-def structured_layout(rng, config, category):
+def structured_layout(rng, config, category, requested=None):
     count = config.obstacle_count(category)
     if config.space_dim != 2 or count < 2 or config.world_size != 10 or config.min_safety_distance > .4:
         raise ValueError("Structured tasks require the standard 2D world, margin <= .4 and >=2 obstacles")
@@ -11,14 +11,14 @@ def structured_layout(rng, config, category):
     margin = config.min_safety_distance
     radii = rng.uniform(*category.radius_range, size=count)
     offset = sign * rng.uniform(.45, .95)
-    if count >= 5 and rng.random() < 1/3:
+    if requested == 'trap' or (requested is None and count >= 5 and rng.random() < 1/3):
         # Overlapping discs span x=0 from -3.55 to 3.55. Wings face the start.
         # Any route crossing the barrier must be at least 2*hypot(2,3.55) long.
         family = 'trap'
         radii[:5] = 1.2
         centers = [[0., 0.], [0., 2.35], [0., -2.35], [-1.3, 2.35], [-1.3, -2.35]]
         route = [[-2., 0.], [-3.3, 0.], [-3.3, sign*4.2], [2., sign*4.2], [2., 0.]]
-    elif rng.random() < .5:
+    elif requested == 'gate' or (requested is None and rng.random() < .5):
         # An offset gate. Higher counts reduce the free width above the safety margin.
         family = 'gate'
         gap = margin + max(.12, .58 - .05*count)

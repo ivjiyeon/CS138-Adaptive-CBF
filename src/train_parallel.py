@@ -1,20 +1,8 @@
-"""Train PPO on MANY parallel environments (CPU, NumPy-batched) with the paper-matched CBF-RL setup.
+"""Parallel PPO trainer for the uniform, fixed and adaptive CBF comparison.
 
-This is the parallel counterpart of train.py. It writes the same files (model.pt, metrics.csv, train_losses.csv),
-so evaluate.py, run_protocol-style reports and src/plotting.py work unchanged.
-
-Differences to train.py:
-  * `--num_envs` environments are stepped together (src/vector_env.py); one PPO update uses
-    num_envs * rollout_horizon samples (default 256 * 32 = 8192).
-  * `--reward_preset paper` (default) uses the reward balance of CBF-RL Table II, walls as barriers, random
-    start/goal and NO filter-imitation loss; `--reward_preset project` keeps the original project settings.
-  * `--curriculum learnability` adds the continuous learnability curriculum (src/continuous_curriculum.py).
-
-Examples:
-    python -m src.train_parallel --safety cbf --curriculum uniform  --out runs/par/cbf
-    python -m src.train_parallel --safety cbf --curriculum adaptive --out runs/par/cbf_adaptive
-    python -m src.train_parallel --safety cbf --curriculum learnability --out runs/par/cbf_learnability
-    python -m src.train_parallel --safety none --curriculum uniform --out runs/par/rl --num_envs 1024
+Use --staged_pool with --curriculum uniform, fixed or adaptive. The project
+launcher supplies shared settings and runs the separate final evaluation.
+The older discrete and factorized samplers remain available without --staged_pool.
 """
 import csv
 import os
@@ -26,11 +14,14 @@ import torch
 
 from src.agent import PPOAgent
 from src.config import ALL_CATEGORIES, Category, EnvConfig, PPOConfig, paper_matched_env_config
-from src.continuous_curriculum import DifficultyAnchors, LearnabilityCurriculum
-from src.curriculum import CategoryStatistics, Curriculum
+from src.curricula.continuous_curriculum import DifficultyAnchors
+from src.curricula.staged import StagedCurriculum
+from src.curricula.progress import ProgressCurriculum, paired_probes
+from src.evaluate import run_episodes
+from src.curricula.curriculum import CategoryStatistics, Curriculum
 from src.env import CBFNavEnv
 from src.vector_env import VectorizedCBFNavEnv
-from src.train import (LOGGED_METRICS, LOSS_LOG_COLUMNS, build_argument_parser, build_observation_mask,
+from src.training_common import (LOGGED_METRICS, LOSS_LOG_COLUMNS, build_argument_parser, build_observation_mask,
                    evaluate_unfiltered_policy, mean_metric, resolve_training_pool)
 
 # Ends of the continuous difficulty axis of --curriculum learnability. Adjust them to your pool; keep the hard end
@@ -65,13 +56,19 @@ def build_parallel_argument_parser():
     parser.add_argument("--minibatch_size", type=int, default=1024, help="PPO minibatch size")
     parser.add_argument("--policy_memory", action="store_true")
     parser.add_argument("--structured_fraction", type=float, default=0.)
+    parser.add_argument("--staged_pool", action="store_true", help="Shared nine-bin uniform/fixed/adaptive experiment")
+    parser.add_argument("--stage_window", type=int, default=64)
+    parser.add_argument("--stage_exploration", type=float, default=.2)
     parser.add_argument("--matched_pool", action="store_true", help="Uniform continuous control for learnability")
     parser.add_argument("--learnability_bins", type=int, default=10, help="difficulty bins of --curriculum learnability")
-    parser.add_argument("--learnability_uniform_mix", type=float, default=0.2,
+    parser.add_argument("--progress_window", type=int, default=200)
+    parser.add_argument("--warmup_fraction", type=float, default=.15)
+    parser.add_argument("--probes_per_bin", type=int, default=24)
+    parser.add_argument("--learnability_uniform_mix", type=float, default=0.5,
                         help="share of uniformly sampled difficulties of --curriculum learnability")
     for action in parser._actions:
         if action.dest == "curriculum":
-            action.choices = ["uniform", "fixed", "adaptive", "learnability"]
+            action.choices = ["uniform", "fixed", "adaptive", "learnability", "cbf_progress"]
         if action.dest == "filter_imitation_coef":
             action.default = None
     parser.set_defaults(total_steps=2_000_000)
@@ -121,8 +118,8 @@ def main():
 def train_parallel(arguments):
     """Collect rollouts from parallel environments, update PPO, log losses, evaluate, adapt the curriculum.
 
-    Every PPO update appends one row to <out>/train_losses.csv; every `eval_every` updates the UNFILTERED policy is
-    evaluated on all categories (single evaluation environment, fixed layouts) and a row is appended to
+    Every PPO update appends one row to <out>/train_losses.csv. Every `eval_every` updates,
+    both filter states are evaluated on the same fixed layouts and a row is appended to
     <out>/metrics.csv. The final model is saved to <out>/model.pt.
 
     Args:
@@ -143,24 +140,36 @@ def train_parallel(arguments):
     heldout_indices = [index for index in range(len(ALL_CATEGORIES)) if index not in pool_indices]
     if not 0 <= arguments.structured_fraction <= 1:
         raise ValueError("structured_fraction must be between 0 and 1")
-    if arguments.matched_pool and arguments.curriculum not in ("uniform", "learnability"):
-        raise ValueError("Matched pool requires uniform or learnability")
-    use_learnability = arguments.curriculum == "learnability" or arguments.matched_pool
+    if arguments.staged_pool and (arguments.matched_pool or arguments.curriculum not in ("uniform","fixed","adaptive")):
+        raise ValueError("Use --staged_pool alone with uniform, fixed or adaptive")
+    if arguments.matched_pool and arguments.curriculum not in ("uniform", "learnability", "cbf_progress"):
+        raise ValueError("Matched pool requires uniform, learnability or cbf_progress")
+    continuous_pool = arguments.staged_pool or arguments.curriculum in ("learnability", "cbf_progress") or arguments.matched_pool
     print(f"training categories: {pool_names} | curriculum: {arguments.curriculum} | safety: {arguments.safety} | "
           f"preset: {arguments.reward_preset} | num_envs: {arguments.num_envs}", flush=True)
 
-    discrete_curriculum = Curriculum(
-        len(pool_indices), mode="uniform" if use_learnability else arguments.curriculum,
-        softmax_beta=arguments.softmax_beta, min_probability_per_category=arguments.min_category_probability,
-        progress_weight=arguments.progress_weight, probability_smoothing=arguments.probability_smoothing,
-        seed=arguments.seed)
-    learnability_curriculum = LearnabilityCurriculum(
-        DEFAULT_DIFFICULTY_ANCHORS, num_bins=arguments.learnability_bins,
-        uniform_mix=1. if arguments.curriculum == "uniform" else arguments.learnability_uniform_mix, seed=arguments.seed)
-    category_statistics = CategoryStatistics(len(pool_indices))
-    latest_category_metrics = [None] * len(pool_indices)
+    if arguments.probes_per_bin < 1 or arguments.eval_every < 1:
+        raise ValueError("Probe count and evaluation interval must be positive")
+    if arguments.staged_pool:
+        sampler = StagedCurriculum(DEFAULT_DIFFICULTY_ANCHORS, arguments.curriculum, arguments.seed,
+                                   arguments.softmax_beta, arguments.stage_exploration, arguments.stage_window)
+    elif continuous_pool:
+        sampler = ProgressCurriculum(DEFAULT_DIFFICULTY_ANCHORS, arguments.learnability_bins,
+                                     arguments.progress_window, arguments.learnability_uniform_mix,
+                                     arguments.warmup_fraction, arguments.structured_fraction,
+                                     arguments.curriculum, arguments.seed)
+    else:
+        discrete_curriculum = Curriculum(
+            len(pool_indices), mode=arguments.curriculum,
+            softmax_beta=arguments.softmax_beta, min_probability_per_category=arguments.min_category_probability,
+            progress_weight=arguments.progress_weight, probability_smoothing=arguments.probability_smoothing,
+            seed=arguments.seed)
+        category_statistics = CategoryStatistics(len(pool_indices))
+        latest_category_metrics = [None] * len(pool_indices)
 
     num_updates = arguments.total_steps // (arguments.num_envs * arguments.rollout_horizon)
+    if not num_updates:
+        raise ValueError("total_steps must cover at least one rollout")
     training_progress = {"fraction": 0.0}   # read by the category sampler, advanced after every update
 
     def sample_category(env_index):
@@ -170,26 +179,23 @@ def train_parallel(arguments):
             env_index: int. Sub-environment starting a new episode (unused).
 
         Returns:
-            (Category, label): label = pool position (discrete curricula) or difficulty (learnability).
+            (Category, label): label = pool position (discrete curricula) or three difficulty bins (learnability).
         """
-        if use_learnability:
-            difficulty = learnability_curriculum.sample_difficulty()
-            return learnability_curriculum.category_for(difficulty), difficulty
+        if continuous_pool:
+            return sampler.sample()
         pool_position = discrete_curriculum.sample(training_progress["fraction"])
         return ALL_CATEGORIES[pool_indices[pool_position]], pool_position
 
     candidate_categories = [ALL_CATEGORIES[index] for index in pool_indices]
-    if use_learnability:
+    if continuous_pool:
         candidate_categories += [DEFAULT_DIFFICULTY_ANCHORS.easiest, DEFAULT_DIFFICULTY_ANCHORS.hardest]
+    if arguments.structured_fraction and arguments.space_dim != 2:
+        raise ValueError("Structured tasks require 2D. Set --structured_fraction 0 for 3D.")
     vector_env = VectorizedCBFNavEnv(
         env_config, num_envs=arguments.num_envs, categories=candidate_categories,
         max_obstacles=max(env_config.obstacle_count(category) for category in candidate_categories),
-        category_sampler=sample_category, seed=arguments.seed)
-    if arguments.structured_fraction and arguments.space_dim != 2:
-        raise ValueError("Structured tasks require 2D. Set --structured_fraction 0 for 3D.")
-    if arguments.structured_fraction:
-        vector_env.structured_fraction = arguments.structured_fraction
-        vector_env.reset_all()
+        category_sampler=sample_category, seed=arguments.seed, structured_fraction=arguments.structured_fraction,
+        family_sampler=sampler.family if continuous_pool and not arguments.staged_pool else None)
     family_counts = dict(random=0, gate=0, detour=0, trap=0)
     evaluation_env = CBFNavEnv(env_config)
 
@@ -214,6 +220,8 @@ def train_parallel(arguments):
     horizon, num_envs = arguments.rollout_horizon, arguments.num_envs
     metrics_file = open(os.path.join(arguments.out, "metrics.csv"), "w", newline="")
     metrics_writer = None
+    stage_file = open(os.path.join(arguments.out, "curriculum.csv"), "w", newline="") if arguments.staged_pool else None
+    stage_writer = None
     loss_file = open(os.path.join(arguments.out, "train_losses.csv"), "w", newline="")
     loss_writer = csv.DictWriter(loss_file, fieldnames=list(LOSS_LOG_COLUMNS))
     loss_writer.writeheader()
@@ -225,6 +233,15 @@ def train_parallel(arguments):
         if not arguments.no_lr_anneal:
             agent.set_learning_rate(base_learning_rate * (1.0 - update_index / num_updates))
         training_progress["fraction"] = update_index / num_updates
+        if continuous_pool:
+            sampler.update(training_progress["fraction"])
+        if stage_file:
+            stage_row = {"step": total_env_steps, **sampler.log(vector_env)}
+            if stage_writer is None:
+                stage_writer = csv.DictWriter(stage_file, fieldnames=list(stage_row))
+                stage_writer.writeheader()
+            stage_writer.writerow(stage_row)
+            stage_file.flush()
         observation_buffer = np.zeros((horizon, num_envs, vector_env.observation_dim))
         action_buffer = np.zeros((horizon, num_envs, vector_env.action_dim))
         executed_action_buffer = np.zeros_like(action_buffer)
@@ -254,8 +271,8 @@ def train_parallel(arguments):
             for episode in info["finished_episodes"]:
                 family_counts[episode["family"]] += 1
                 recent_episode_outcomes.append((episode["safe_success"], float(episode["collided"])))
-                if use_learnability:
-                    learnability_curriculum.record_episode(episode["label"], episode["safe_success"])
+                if continuous_pool:
+                    sampler.record(episode)
                 else:
                     category_statistics.record_episode(episode["label"], {
                         key: episode[key] for key in ("violation_rate", "violation_magnitude",
@@ -265,7 +282,7 @@ def train_parallel(arguments):
             observation_buffer, action_buffer, log_prob_buffer, reward_buffer, done_buffer, value_buffer,
             executed_action_buffer, agent.estimate_values(vector_env.observations))
 
-        if not use_learnability:
+        if not continuous_pool:
             for pool_position in range(len(pool_indices)):
                 if category_statistics.num_episodes(pool_position) >= arguments.min_episodes_for_estimate:
                     latest_category_metrics[pool_position] = category_statistics.summary(pool_position)
@@ -281,16 +298,27 @@ def train_parallel(arguments):
                               "mean_cbf_reward": cbf_reward_sum / samples_this_update})
         loss_file.flush()
 
-        if (update_index + 1) % arguments.eval_every == 0:
-            category_results = evaluate_unfiltered_policy(agent, evaluation_env, arguments.eval_episodes)
+        if (update_index + 1) % arguments.eval_every == 0 or update_index + 1 == num_updates:
+            if arguments.curriculum == "cbf_progress" and update_index + 1 < num_updates:
+                paired_probes(sampler, env_config, agent, arguments.probes_per_bin, 900000+arguments.seed)
+            off = evaluate_unfiltered_policy(agent, evaluation_env, arguments.eval_episodes)
+            category_results = [run_episodes(agent, evaluation_env, i, arguments.eval_episodes, apply_filter=True)
+                                for i in range(len(ALL_CATEGORIES))]
             seen_results = [category_results[index] for index in pool_indices]
             heldout_results = [category_results[index] for index in heldout_indices]
-            for pool_position, metrics in enumerate(seen_results):
-                if latest_category_metrics[pool_position] is None:
-                    latest_category_metrics[pool_position] = metrics
+            if not continuous_pool:
+                for pool_position, metrics in enumerate(seen_results):
+                    if latest_category_metrics[pool_position] is None:
+                        latest_category_metrics[pool_position] = metrics
 
-            log_row = {"step": total_env_steps}
-            if arguments.curriculum == "adaptive":
+            log_row = {"step": total_env_steps, "filter_on": 1}
+            for name, indices in (("seen", pool_indices), ("heldout", heldout_indices)):
+                for key in LOGGED_METRICS:
+                    log_row[f"off_{name}_{key}"] = mean_metric([off[i] for i in indices], key)
+            for category, row in zip(ALL_CATEGORIES, off):
+                for key in ("safe_success", "violation_rate"):
+                    log_row[f"off_{key}_{category.name}"] = row[key]
+            if arguments.curriculum == "adaptive" and not continuous_pool:
                 log_row["adaptive_focus_size"] = discrete_curriculum.focus_size
             if recent_episode_outcomes:
                 log_row["train_episode_safe_success"] = float(np.mean([outcome[0] for outcome in recent_episode_outcomes]))
@@ -304,10 +332,8 @@ def train_parallel(arguments):
                 log_row[f"violation_rate_{category.name}"] = category_results[category_index]["violation_rate"]
                 log_row[f"safe_success_{category.name}"] = category_results[category_index]["safe_success"]
             log_row.update({f"completed_{key}": value for key, value in family_counts.items()})
-            if use_learnability:
-                for bin_index, probability in enumerate(learnability_curriculum.bin_probabilities()):
-                    log_row[f"estimated_success_bin{bin_index}"] = learnability_curriculum.estimated_success_rates()[bin_index]
-                    log_row[f"sampling_prob_difficulty_bin{bin_index}"] = float(probability)
+            if continuous_pool:
+                log_row.update(sampler.log(vector_env))
             else:
                 for pool_position, category_name in enumerate(pool_names):
                     log_row[f"sampling_prob_{category_name}"] = float(
@@ -324,7 +350,7 @@ def train_parallel(arguments):
                   f"| value_loss={update_stats['value_loss']:.3f}", flush=True)
 
     agent.save(os.path.join(arguments.out, "model.pt"), env_config=asdict(env_config),
-               metadata={"structured_fraction": arguments.structured_fraction, "matched_pool": arguments.matched_pool,
+               metadata={"training_args": vars(arguments), "structured_fraction": arguments.structured_fraction, "matched_pool": arguments.matched_pool,
                          "train_categories": pool_names, "curriculum": arguments.curriculum,
                          "safety": arguments.safety, "seed": arguments.seed,
                          "total_steps": arguments.total_steps, "num_envs": num_envs,
@@ -332,6 +358,8 @@ def train_parallel(arguments):
                          "filter_imitation_coef": imitation_coef,
                          "init_checkpoint": arguments.init_checkpoint,
                          "observation_mask": agent.observation_mask.tolist()})
+    if stage_file:
+        stage_file.close()
     metrics_file.close()
     loss_file.close()
     return {"agent": agent, "env_config": env_config, "out": arguments.out}

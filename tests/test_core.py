@@ -5,7 +5,7 @@ import numpy as np
 
 from src.agent import PPOAgent, RunningNormalizer
 from src.config import ALL_CATEGORIES, EnvConfig
-from src.curriculum import Curriculum
+from src.curricula.curriculum import Curriculum
 from src.env import CBFNavEnv
 
 
@@ -34,7 +34,7 @@ class AgentMaskTests(unittest.TestCase):
 class ReportTests(unittest.TestCase):
     def test_experiments_report_contains_tables_and_differences(self):
         """The experiments report is built from final-evaluation rows of several seeds."""
-        from src.report import build_experiments_report
+        from src.legacy.report import build_experiments_report
         metric_names = ["violation_rate", "near_obstacle_share", "violation_rate_near", "episode_violation_rate",
                         "violation_magnitude", "intervention_magnitude", "collision_rate", "goal_rate",
                         "timeout_rate", "safe_success", "path_efficiency"]

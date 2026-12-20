@@ -26,7 +26,7 @@ class VectorizedCBFNavEnv:
     """N independent CBFNavEnv instances stepped together with array operations."""
 
     def __init__(self, config=None, num_envs=64, categories=None, max_obstacles=None,
-                 category_sampler=None, seed=0):
+                 category_sampler=None, seed=0, family_sampler=None, structured_fraction=0.):
         """Build the parallel environment and reset every sub-environment.
 
         Args:
@@ -78,7 +78,8 @@ class VectorizedCBFNavEnv:
         self.episode_intervention_sum = np.zeros(num_envs)
         self.observations = np.zeros((num_envs, self.observation_dim), dtype=np.float32)
         self.previous_controls = np.zeros_like(self.positions)
-        self.structured_fraction = 0.0
+        self.structured_fraction = structured_fraction
+        self.family_sampler = family_sampler
         self.families = ["random"] * num_envs
         self.reset_all()
 
@@ -118,9 +119,15 @@ class VectorizedCBFNavEnv:
         """
         for env_index in np.asarray(env_indices, dtype=int):
             category, label = self.category_sampler(int(env_index))
-            if self.structured_fraction and self.random_generator.random() < self.structured_fraction:
+            requested = None
+            if self.family_sampler:
+                requested = self.family_sampler(label, self.config.obstacle_count(category), self.random_generator)
+                structured = requested != "random"
+            else:
+                structured = self.structured_fraction and self.random_generator.random() < self.structured_fraction
+            if structured:
                 from src.layouts import structured_layout
-                family, route, centers, radii = structured_layout(self.random_generator, self.config, category)
+                family, route, centers, radii = structured_layout(self.random_generator, self.config, category, requested)
                 self.load_layout(env_index, route[0], route[-1], centers, radii, category.noise_std)
                 self.families[env_index] = family
             else:
@@ -455,6 +462,9 @@ class VectorizedCBFNavEnv:
                 "violation_magnitude": float(self.episode_violation_sum[env_index] / steps),
                 "intervention_magnitude": float(self.episode_intervention_sum[env_index] / steps),
                 "safe_success": float(safe_success[env_index]), "collided": bool(collided[env_index]),
+                "timeout": bool(timed_out[env_index]),
+                "goal_progress": float(np.clip(1. - goal_distances[env_index] /
+                                               max(self.start_goal_distances[env_index], 1e-8), 0., 1.)),
                 "reached_goal": bool(reached_goal[env_index]), "steps": steps})
         self.observations = terminal_observations.copy()
         if done.any():

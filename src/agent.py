@@ -229,7 +229,7 @@ class PPOAgent:
         return float(self.actor_critic.value_net(self._to_normalized_tensor(observation)).item())
 
     @torch.no_grad()
-    def select_actions(self, observations):
+    def select_actions(self, observations, deterministic=False):
         """Sample one action per row for a batch of observations (parallel environments).
 
         Args:
@@ -242,7 +242,7 @@ class PPOAgent:
         """
         normalized_observations = self._to_normalized_tensor(observations)
         distribution = self.actor_critic.action_distribution(normalized_observations)
-        actions = distribution.sample()
+        actions = distribution.mean if deterministic else distribution.sample()
         log_probs = distribution.log_prob(actions).sum(-1)
         values = self.actor_critic.value_net(normalized_observations).squeeze(-1)
         return actions.cpu().numpy(), log_probs.cpu().numpy(), values.cpu().numpy()

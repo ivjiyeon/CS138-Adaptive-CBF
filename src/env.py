@@ -9,8 +9,8 @@ Toggle:  env.apply_filter = True/False decides whether the filtered or the raw a
          executed. CBF quantities are computed either way, so the unfiltered policy can be
          evaluated (violation rate, intervention magnitude) without executing the filter.
 
-Visualization of the environment lives in src/visualize_env.py
-(python -m src.visualize_env --help).
+Visualization of the environment lives in src/visualization/visualize_env.py
+(python -m src.visualization.visualize_env --help).
 """
 import numpy as np
 import gymnasium as gym
@@ -66,7 +66,7 @@ class CBFNavEnv(gym.Env):
         options = options or {}
         category_specification = options.get("category_spec")
         if category_specification is not None:
-            # Continuous-curriculum hook: a freshly built Category (see src/continuous_curriculum.py).
+            # Continuous-curriculum hook: a freshly built Category (see src/curricula/continuous_curriculum.py).
             self.category_index = -1
             self.category = category_specification
         else:

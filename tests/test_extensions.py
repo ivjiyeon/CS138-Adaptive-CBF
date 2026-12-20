@@ -3,7 +3,7 @@ import numpy as np
 from src.layouts import structured_layout
 from src.config import EnvConfig, paper_matched_env_config
 from src.train_parallel import DEFAULT_DIFFICULTY_ANCHORS
-from src.continuous_curriculum import interpolate_category
+from src.curricula.continuous_curriculum import interpolate_category
 from src.vector_env import VectorizedCBFNavEnv
 from src.env import CBFNavEnv
 
