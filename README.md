@@ -152,8 +152,9 @@ runs|results/protocol/dim2/<sparse_only|curriculum>/seed0/   protocol_report.md,
 instead of reusing `final_evaluation.csv`), `--skip-eval`, `--skip-visualization`, `--skip-plots`.
 Single tools: `python -m src.visualize_env --all_categories`, `python -m src.visualize_policy --checkpoint ...`,
 `python -m src.plotting --runs_dir runs/experiments --space_dim 2`. The comparison figures and the report draw only
-`cbf` (CBF-RL) and `cbf_adaptive` (CBF-RL + adaptive curriculum) by default; the first method is the reference of the
-report's differences. Choose others with `--methods rl cbf cbf_adaptive cbf_adaptive_pref`.
+`cbf` (CBF-RL), `cbf_adaptive` (discrete adaptive curriculum), and `cbf_learnability` (continuous learnability
+curriculum) by default when those runs exist; `cbf` is the reference in the report's differences. Choose others with
+`--methods rl cbf cbf_adaptive cbf_learnability cbf_adaptive_pref`.
 
 
 ## Parallel training, paper-matched settings and cluster scripts

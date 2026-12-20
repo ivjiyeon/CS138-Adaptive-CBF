@@ -49,7 +49,7 @@ METHOD_LABELS = {
     "curriculum": "Stage 2: + adaptive curriculum (continued from stage 1)",
 }
 # Methods drawn in the comparison figures unless --methods says otherwise.
-DEFAULT_GRAPH_METHODS = ("cbf", "cbf_adaptive")
+DEFAULT_GRAPH_METHODS = ("cbf", "cbf_adaptive", "cbf_learnability")
 SUMMARY_METRICS = ("safe_success", "collision_rate", "goal_rate",
                    "violation_rate", "violation_magnitude", "path_efficiency")
 FINAL_EVALUATION_METRICS = ("violation_rate", "violation_magnitude", "intervention_magnitude",
@@ -1018,9 +1018,9 @@ def make_all_plots(runs_dir, space_dim, results_dir, method_names=None, write_re
         space_dim: int. 2 or 3.
         results_dir: str. Output folder (created if needed).
         method_names: optional iterable of method names to include. None = DEFAULT_GRAPH_METHODS
-            (CBF-RL and CBF-RL + adaptive curriculum); if none of them exists in runs_dir (for example
-            the protocol folders), every method found is used. Pass explicit names to choose others,
-            e.g. ("rl", "cbf", "cbf_adaptive", "cbf_adaptive_pref").
+            (CBF-RL, adaptive curriculum, and continuous learnability curriculum); if none of them
+            exists in runs_dir (for example the protocol folders), every method found is used.
+            Pass explicit names to choose others, e.g. ("rl", "cbf", "cbf_adaptive", "cbf_learnability").
         write_report: bool. Also write experiments_report.md (the protocol writes its own report).
         final_episodes: int. Episodes per category of the final evaluation, only quoted in the report.
 
@@ -1073,8 +1073,8 @@ def main():
     parser.add_argument("--results_dir", default=None,
                         help="where figures are saved (default: mirror of <runs_dir>/dim<D> under results/)")
     parser.add_argument("--methods", nargs="+", default=None,
-                        help="methods to draw (default: cbf cbf_adaptive); the first one is the reference of the "
-                             "report, e.g. --methods rl cbf cbf_adaptive cbf_adaptive_pref")
+                        help="methods to draw (default: cbf cbf_adaptive cbf_learnability); the first one is the "
+                             "reference of the report, e.g. --methods rl cbf cbf_adaptive cbf_learnability")
     parser.add_argument("--final_episodes", type=int, default=200,
                         help="episodes per category used by the final evaluation (only quoted in the report)")
     arguments = parser.parse_args()

@@ -17,6 +17,7 @@
 #   policy_<run>_safety_timeseries.png   clearance / CBF margin / filter intervention over time
 # and for every dim<N> folder (once, in the mirrored dim<N> folder):
 #   runs/experiments/...  comparison plots: learning curves, losses, generalization, filter gap, ...
+#                         available CBF-RL comparisons include continuous learnability runs
 #   runs/protocol/...     the protocol report (Markdown + CSV), comparison figure and the same plots
 #
 # Options:
