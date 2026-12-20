@@ -1,0 +1,28 @@
+\begin{table}[t]
+\centering
+\small
+\caption{Evaluation of dim2\_cbf\_seed0 (200 episodes per category). Filter on/off: whether the CBF safety filter is executed at test time. * marks held-out categories.}
+\begin{tabular}{llrrrrrrrr}
+\toprule
+Category & Filter & Safe succ. & Goal & Collision & Timeout & Viol. rate & Viol. mag. & Interv. & Path eff. \\
+\midrule
+sparse & off & 0.88 & 0.91 & 0.09 & 0.01 & 0.03 & 0.008 & 0.005 & 0.98 \\
+sparse & on & 0.98 & 0.98 & 0.00 & 0.02 & 0.08 & 0.016 & 0.007 & 0.98 \\
+medium & off & 0.79 & 0.84 & 0.10 & 0.06 & 0.03 & 0.007 & 0.004 & 0.94 \\
+medium & on & 0.91 & 0.92 & 0.00 & 0.08 & 0.08 & 0.016 & 0.009 & 0.94 \\
+dense & off & 0.71 & 0.74 & 0.09 & 0.17 & 0.02 & 0.003 & 0.001 & 0.87 \\
+dense & on & 0.81 & 0.81 & 0.00 & 0.19 & 0.07 & 0.011 & 0.004 & 0.87 \\
+narrow & off & 0.61 & 0.67 & 0.08 & 0.26 & 0.05 & 0.008 & 0.002 & 0.84 \\
+narrow & on & 0.67 & 0.73 & 0.01 & 0.27 & 0.07 & 0.013 & 0.004 & 0.83 \\
+dense\_noisy & off & 0.74 & 0.80 & 0.07 & 0.14 & 0.02 & 0.003 & 0.001 & 0.74 \\
+dense\_noisy & on & 0.77 & 0.85 & 0.00 & 0.15 & 0.04 & 0.007 & 0.002 & 0.73 \\
+\midrule
+heldout\_dense* & off & 0.53 & 0.58 & 0.03 & 0.39 & 0.03 & 0.004 & 0.001 & 0.75 \\
+heldout\_dense* & on & 0.52 & 0.59 & 0.00 & 0.41 & 0.04 & 0.008 & 0.003 & 0.76 \\
+heldout\_narrow* & off & 0.38 & 0.42 & 0.06 & 0.52 & 0.03 & 0.004 & 0.001 & 0.72 \\
+heldout\_narrow* & on & 0.39 & 0.44 & 0.00 & 0.56 & 0.07 & 0.015 & 0.006 & 0.73 \\
+heldout\_big* & off & 0.32 & 0.35 & 0.10 & 0.55 & 0.04 & 0.008 & 0.003 & 0.77 \\
+heldout\_big* & on & 0.34 & 0.37 & 0.02 & 0.61 & 0.08 & 0.023 & 0.011 & 0.76 \\
+\bottomrule
+\end{tabular}
+\end{table}
