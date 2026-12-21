@@ -251,10 +251,12 @@ def write_stage_diagnostics(directory, output, methods):
         pd.concat(reviews, ignore_index=True).to_csv(output/'stage_reviews.csv', index=False)
 
 
-def analyze_dimension(directory, output, methods=None, filter_state="both", expected_seeds=None):
+def analyze_dimension(directory, output=None, methods=None, filter_state="both", expected_seeds=None):
     """Analyze the exact dim<N> directory selected by the shell or preset CLI."""
     if not directory.name.startswith("dim") or not directory.name[3:].isdigit():
         raise ValueError(f"Expected a dim<N> directory, got {directory}")
+    if output is None:
+        output = directory / "results"
     space_dim = int(directory.name[3:])
     selected = methods or list(STAGED_METHODS)
     for state in (("on", "off") if filter_state == "both" else (filter_state,)):
@@ -270,7 +272,7 @@ def analyze_dimension(directory, output, methods=None, filter_state="both", expe
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--dimension_dir', type=Path, default=Path('runs/dim2'))
-    parser.add_argument('--output_dir', type=Path, default=Path('runs/results'))
+    parser.add_argument('--output_dir', type=Path, help='Override the results folder inside the selected dimension directory')
     parser.add_argument('--expected-seeds', type=int, default=10)
     parser.add_argument('--filter', choices=['on','off','both'], default='both')
     args = parser.parse_args()

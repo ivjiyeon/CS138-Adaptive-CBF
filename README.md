@@ -49,9 +49,9 @@ The script checks the seed sets and reads saved CSVs. It writes means, standard 
 | Path | Contents |
 |---|---|
 | `runs/dim2/<method>/seed<N>/` | Checkpoint, metrics, curriculum, optimization logs and final evaluation |
-| `runs/results/filter_on/` | Primary comparisons, including findings.md and method_averages.csv |
-| `runs/results/filter_off/` | Secondary evaluation without the safety filter |
-| `runs/results/` | stage_summary.csv and stage_reviews.csv |
+| `runs/dim2/results/filter_on/` | Primary comparisons, including findings.md and method_averages.csv |
+| `runs/dim2/results/filter_off/` | Secondary evaluation without the safety filter |
+| `runs/dim2/results/` | stage_summary.csv and stage_reviews.csv |
 
 ## Report
 

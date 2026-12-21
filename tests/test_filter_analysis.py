@@ -71,9 +71,9 @@ class FilterAnalysisTests(unittest.TestCase):
                     metrics[split+'_safe_success'] = [0,value,value]
                     metrics['off_'+split+'_safe_success'] = [1,1-value,1-value]
                 metrics.to_csv(folder/'metrics.csv',index=False)
-        analyze_dimension(dimension,self.root/'out',expected_seeds=10)
+        analyze_dimension(dimension, expected_seeds=10)
         for state, expected in [('on',[.225,.325,.425]), ('off',[.775,.675,.575])]:
-            output = self.root/'out'/f'filter_{state}'
+            output = dimension/'results'/f'filter_{state}'
             means = pd.read_csv(output/'method_averages.csv').set_index('method')
             self.assertEqual(list(means.index),list(STAGED_METHODS))
             self.assertTrue(means.num_seeds.eq(10).all())
