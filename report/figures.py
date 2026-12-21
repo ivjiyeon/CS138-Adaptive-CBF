@@ -56,7 +56,7 @@ def main():
     for i,(name,c) in enumerate(zip(NAMES,COLORS)):
         y=100*curves[i]
         a.plot(steps/1e6,y.mean(0),color=c,label=name,lw=1.8,ls=['-','--','-.'][i])
-        a.fill_between(steps/1e6,y.mean(0)-y.std(0),y.mean(0)+y.std(0),color=c,alpha=.095)
+        a.fill_between(steps/1e6,y.mean(0)-y.std(0,ddof=1),y.mean(0)+y.std(0,ddof=1),color=c,alpha=.095)
     a.set(xlabel="PPO steps (millions)",ylabel="Safe success (%)",ylim=(0,100),title="A   Held-out learning curves")
     a.legend(frameon=False,fontsize=8,loc='lower right')
     b.axvline(0,lw=.9,color='.38')

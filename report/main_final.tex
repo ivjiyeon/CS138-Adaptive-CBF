@@ -1,30 +1,18 @@
-\documentclass[11pt,letterpaper]{article}
-\usepackage[margin=0.92in,headheight=15pt]{geometry}
-\usepackage[T1]{fontenc}
-\usepackage{lmodern,microtype,amsmath,amssymb,booktabs,graphicx,xcolor}
-\usepackage[font=small,labelfont=bf,hypcap=false]{caption}
+\documentclass[letterpaper]{article}
+\usepackage{amsmath,amssymb,booktabs,graphicx,microtype}
 \usepackage[numbers,sort&compress]{natbib}
-\definecolor{ink}{HTML}{153E59}
-\usepackage[colorlinks=true,allcolors=ink,pdftitle={Adaptive curricula for safety-filtered robot navigation},pdfauthor={Jiyeon Byun and Siddharth Anilkumar Bhurat}]{hyperref}
-\setlength{\parindent}{0pt}
-\setlength{\parskip}{5pt}
-\setlength{\bibsep}{4pt}
-\setlength{\abovedisplayskip}{6pt}
-\setlength{\belowdisplayskip}{6pt}
-\renewcommand{\arraystretch}{1.12}
-\pagestyle{myheadings}
-\markright{\small\sffamily CS 138 \quad / \quad Adaptive curricula for robot navigation}
-\raggedbottom
+\usepackage[hidelinks,pdfusetitle]{hyperref}
+
+\title{Adaptive Curriculum for Safety-Filtered Robot Navigation}
+\author{Jiyeon Byun \and Siddharth Anilkumar Bhurat}
+\date{CS 138: Reinforcement Learning}
+
 \begin{document}
-\thispagestyle{plain}
-{\small\sffamily\bfseries\color{ink} CS 138 \quad / \quad REINFORCEMENT LEARNING \quad / \quad DRAFT / ORIGINAL EVALUATION\par}
-\vspace{8pt}
-{\LARGE\bfseries Adaptive Curricula for Safety-Filtered Robot Navigation\par}
-{\large Jiyeon Byun \qquad Siddharth Anilkumar Bhurat\par}
-\medskip
-{\color{ink}\hrule}
-\subsection*{Abstract}
-Can a robot learn to navigate unfamiliar obstacles more efficiently if the training environment responds to its safety violations? We compare uniform sampling, a fixed easy-to-hard schedule and an adaptive curriculum in a two-dimensional navigation simulator. All three methods use proximal policy optimization, a control barrier function (CBF) filter, and an imitation loss based on executed actions. The adaptive method uses completed evaluation episodes to change difficulty and raw-action safety statistics to select tasks within each difficulty tier. Across ten matched training seeds, final held-out safe success with filtering was 49.38\% for uniform, 48.82\% for fixed and 47.58\% for adaptive sampling. The adaptive method improved normalized learning-curve area over fixed scheduling by 3.36 percentage points but trailed uniform sampling by 3.93 points. Uniform sampling devoted 42.1\% of training steps to hard tasks, compared with 23.3\% under adaptation. These results identify the timing and duration of exposure to difficult tasks as important variables for future curriculum experiments.
+\maketitle
+
+\begin{abstract}
+Can a robot learn to navigate unfamiliar obstacles more efficiently if the training environment responds to its safety violations? We compare uniform sampling, a fixed easy-to-hard schedule and an adaptive curriculum in a two-dimensional navigation simulator. All three methods use proximal policy optimization, a control barrier function (CBF) filter, and an imitation loss based on executed actions. The adaptive method uses completed evaluation episodes to change difficulty and raw-action safety statistics to select tasks within each difficulty tier. Across ten matched seeds, final held-out safe success with filtering averaged 63.07\% for uniform, 64.68\% for fixed and 61.73\% for adaptive sampling. All three paired 95\% intervals for final differences included zero. During training, the adaptive method exceeded fixed scheduling by 6.84 percentage points in normalized learning-curve area and trailed uniform sampling by 3.84 points. Uniform sampling devoted 42.3\% of training steps to hard tasks, compared with 23.6\% under adaptation. These results suggest that task sequencing affected learning efficiency more clearly than final generalization.
+\end{abstract}
 
 \section{Introduction}
 A robot that stops in front of every obstacle can avoid collisions and still fail nearly every navigation task. A safety filter adds another complication. When it corrects an unsafe action, successful navigation may reflect the quality of the correction as much as the policy's own decision. We therefore ask whether changes to the training distribution improve both goal completion with a filter and behavior when the filter is removed.
@@ -33,7 +21,6 @@ Our starting point is CBF-RL, which combines filtered training rollouts with rew
 
 We compare three sampling strategies under a common training budget. Our primary outcome is the fraction of episodes that end at the goal without a clearance violation on held-out obstacle configurations. We also measure how quickly safe success develops, how often episodes time out, and how much training each level of difficulty actually receives.
 
-\newpage
 \section{Background and learning model}
 \textbf{Safety filtering.} A control barrier function represents a safe set through a condition such as $h(x)\geq 0$. Under suitable dynamics and regularity assumptions, constraints on the derivative of $h$ can keep trajectories in this set \citep{ames}. In CBF-RL, the policy can learn from the difference between its proposal and the filtered action \citep{yang}. Our simulator uses sampled noisy dynamics and a finite number of projection steps. We measure realized violations empirically and make no claim of guaranteed safety.
 
@@ -60,13 +47,13 @@ The filter successively projects violated controls onto the corresponding half-s
 \end{equation}
 The task reward is ten times the decrease in goal distance, plus 10 at the goal or minus 10 for collision, a step cost of 0.01 and a low-speed penalty of up to 0.02. All methods add $0.5\lVert\mu_\theta(o_t)-u_t^f\rVert_2^2$ to the training loss, where $\mu_\theta$ is the policy mean. We keep the clearance requirement and reward weights fixed.
 
-\newpage
 \section{Curriculum design and experimental protocol}
 \subsection{Training distribution}
 Each new episode draws $d\in[0,1]$ from one of nine equal-width bins. The requested obstacle count is $\operatorname{round}(2+7d)$, radii are drawn from $[0.4+0.4d,\,0.8+0.6d]$, and $\sigma=0.3d$. Each tier contains three bins. Half the layouts in expectation are random with a route check. The rest use a gate, detour or trap template. Traps require at least five obstacles and use a fixed core geometry. The difficulty coordinate orders generator parameters and need not order realized difficulty.
 
-\begin{center}
-\captionof{table}{Episode probabilities in percent, ordered easy / medium / hard. Uniform sampling assigns $1/9$ to every bin throughout training. The fixed schedule spends one fifth of training in each stage.}
+\begin{table}[htbp]
+\centering
+\caption{Episode probabilities in percent, ordered easy / medium / hard. Uniform sampling assigns $1/9$ to every bin throughout training. The fixed schedule spends one fifth of training in each stage.}
 \label{tab:schedule}
 \begin{tabular}{cccc}
 \toprule Stage & Fixed & Adaptive & Review tier\\\midrule
@@ -76,7 +63,7 @@ Each new episode draws $d\in[0,1]$ from one of nine equal-width bins. The reques
 3 & 20 / 40 / 40 & 20 / 35 / 45 & Hard\\
 4 & 15 / 30 / 55 & 15 / 30 / 55 & Hard (retention)\\\bottomrule
 \end{tabular}
-\end{center}
+\end{table}
 
 \textbf{Within-tier selection.} For each bin $i$, the last 128 completed training episodes provide three step-weighted means: the frequency of $m_t<0$, the magnitude $\max(0,-m_t)$ and the squared intervention $\lVert a_t-u_t^f\rVert^2$. We divide each measure by its largest sibling-bin value with a small denominator floor, then average the three normalized values to form $D_i$. Conditional on tier $k$, the adaptive method samples
 \begin{equation}
@@ -88,68 +75,66 @@ Until each sibling bin has five outcomes, the adaptive method samples uniformly 
 
 For the target tier we compute $C=0.5S+0.3G+0.2P$, where $S$ is safe success, $G$ is goal rate and $P$ is mean fractional progress toward the goal, clipped to $[0,1]$ per episode. Promotion requires two consecutive eligible reviews at the same stage. Across their 64 episodes, $C\geq0.75$, $S\geq0.65$ and timeouts are at most 20\% on easy or 25\% on medium and hard tasks. Each review must have raw violation frequency at most 20\% and mean squared intervention at most 0.05. Severe regressions trigger rollback as detailed in the appendix.
 
-\newpage
 \section{Evaluation and results}
 \textbf{Protocol.} We trained 30 policies with proximal policy optimization (PPO) \citep{ppo}, using the same ten seeds for each method. Each run comprised 244 updates of $256\times32$ transitions, totaling 1,998,848 PPO steps. Each of 19 reviews used 96 probe slots, costing 1,824,000 additional simulator steps per run including padding. Probes did not enter PPO updates.
 
-The reference suite comprises sparse, medium, dense, narrow and dense-noisy configurations. These are named benchmarks related to the continuous generator. The three held-out configurations change obstacle count, size or both beyond the training anchors. We evaluated the policy mean on common seeded layouts with the filter on and off. Each of 13 checkpoints used ten episodes per category. Final evaluation used 200 per category and filter state, including the checkpoint layout seeds.
+We evaluated five reference and three held-out configurations (Appendix A) on shared seeded layouts with filtering enabled and disabled. We required the full obstacle count and a path with 0.3 clearance, allowing multiple turns. Each of 13 checkpoints used ten episodes per category. Final evaluation used 200 per category and filter state, including the checkpoint seeds.
 
 \textbf{Outcomes.} An episode is a safe success if the robot reaches the goal without collision and never enters the 0.3 clearance buffer at a sampled post-step state. A negative raw control margin alone does not constitute a clearance violation. We average categories equally within each seed, then average seeds equally. We integrate held-out checkpoint success by the trapezoidal rule and divide by the observed interval from step 163,840 to 1,998,848. This normalized area under the curve (AUC) measures learning efficiency.
 
-\begin{center}
-\captionof{table}{Original study, in percent. Final columns show safe success. AUC uses checkpoint evaluations. Values are mean $\pm$ standard deviation across ten training seeds.}
+\begin{table}[htbp]
+\centering
+\caption{Safe success and normalized learning-curve area (AUC), in percent. Values are means $\pm$ sample standard deviations across ten matched training seeds.}
 \label{tab:results}
 \small
+\setlength{\tabcolsep}{4pt}
 \begin{tabular}{lrrrr}
 \toprule & \multicolumn{3}{c}{Filter on} & Filter off\\
 \cmidrule(lr){2-4}\cmidrule(lr){5-5}
 Method & Reference & Held-out & Held-out AUC & Held-out\\\midrule
-Uniform & $82.79\pm2.66$ & $49.38\pm2.86$ & $38.25\pm4.48$ & $35.08\pm4.35$\\
-Fixed & $80.76\pm1.73$ & $48.82\pm2.85$ & $30.96\pm2.69$ & $31.15\pm1.58$\\
-Adaptive & $83.97\pm1.81$ & $47.58\pm4.17$ & $34.32\pm4.32$ & $32.12\pm2.95$\\\bottomrule
+Uniform & $83.75\pm2.48$ & $63.07\pm4.61$ & $51.07\pm5.61$ & $44.88\pm6.04$\\
+Fixed & $81.81\pm2.18$ & $64.68\pm3.49$ & $40.39\pm5.13$ & $44.08\pm2.52$\\
+Adaptive & $84.33\pm1.78$ & $61.73\pm6.30$ & $47.23\pm4.44$ & $43.33\pm3.83$\\\bottomrule
 \end{tabular}
-\end{center}
+\end{table}
 
-\begin{center}
-\includegraphics[width=.96\linewidth]{images/learning.pdf}
-\captionof{figure}{Held-out performance with filtering. Shading shows one standard deviation across seeds. Points at right show mean paired differences with 95\% Student $t$ intervals. Positive differences favor adaptive sampling.}
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{images/learning.pdf}
+\caption{Held-out performance with filtering. Shading shows one standard deviation across seeds. Points at right show mean paired differences with 95\% Student $t$ intervals. Positive differences favor adaptive sampling.}
 \label{fig:learning}
-\end{center}
+\end{figure}
 
-\newpage
 \section{What changed during training?}
-\textbf{Final generalization.} With the filter enabled, the adaptive method trailed uniform by 1.80 percentage points (paired 95\% interval $[-5.11,1.51]$) and fixed by 1.23 points ($[-4.52,2.05]$). Neither interval establishes a final advantage. The highest reference mean under adaptive sampling did not transfer to held-out layouts. Without filtering, the adaptive method trailed uniform by 2.97 points ($[-5.35,-0.58]$). The lower unfiltered mean provides no support for improved internalization of the safety constraints.
+\textbf{Final generalization.} With filtering, adaptive sampling trailed uniform by 1.33 percentage points (paired 95\% interval $[-7.21,4.54]$) and fixed by 2.95 points ($[-7.05,1.15]$). Fixed led uniform by 1.62 points ($[-2.06,5.29]$). These intervals allow gains and losses. Adaptive sampling had the highest reference mean and the largest held-out standard deviation. Without filtering, the adaptive minus uniform difference was $-1.55$ points ($[-5.65,2.55]$).
 
-\textbf{Learning speed.} The schedules differed more clearly during learning. The adaptive method gained 3.36 AUC points over fixed ($[0.76,5.95]$) and lost 3.93 to uniform ($[-6.63,-1.22]$). Figure~\ref{fig:learning} separates the checkpoint comparison from the larger final evaluation. A final score alone would miss the cost of delaying exposure to complex layouts.
+\textbf{Learning efficiency.} Adaptive sampling gained 6.84 AUC points over fixed ($[2.78,10.90]$) and lost 3.84 to uniform ($[-7.42,-0.27]$). Fixed scheduling had the highest final mean but the lowest AUC. The choice of training schedule therefore matters for a user who needs a competent policy before the full budget is spent.
 
-\begin{center}
-\includegraphics[width=.98\linewidth]{images/exposure.pdf}
-\captionof{figure}{Left, the ten adaptive stage histories (orange) and fixed schedule (dashed green). Right, actual proportions of PPO steps, averaged across seeds. The episode sampler is uniform in the first row, but hard episodes consume 42.1\% of its transitions.}
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{images/exposure.pdf}
+\caption{Left, the ten adaptive stage histories (orange) and fixed schedule (dashed green). Right, actual proportions of PPO steps, averaged across seeds. The episode sampler is uniform in the first row, but hard episodes consume 42.3\% of its transitions.}
 \label{fig:exposure}
-\end{center}
+\end{figure}
 
-\textbf{Stage occupancy.} The adaptive method spent an average of 805,274 PPO steps in stage 0. One run ended in stage 1, six in stage 2 and three in stage 3. Two runs rolled back once. No run reached stage 4. The most difficult tier accounted for 23.3\% of adaptive training steps, close to fixed scheduling's 24.6\% and well below uniform's 42.1\%. Long episodes can account for a large share of a rollout even when selected infrequently. This makes the distinction between episode probabilities and transition counts central to interpreting the comparison.
+\textbf{Stage occupancy.} Adaptive runs spent 814,285 steps on average in stage 0 (40.7\% of training), compared with 401,408 for fixed scheduling. One adaptive run ended in stage 1, five in stage 2 and four in stage 3. Two rolled back once and none reached stage 4. Hard tasks consumed 23.6\% of adaptive steps and 24.5\% of fixed steps. Their similar totals and different AUCs suggest that the timing and composition of practice deserve separate study.
 
-\textbf{Failure modes.} With filtering, held-out timeout rates were 41.65\% for uniform, 40.72\% for fixed and 43.20\% for the adaptive method. Corresponding collision rates were 1.97\%, 2.83\% and 2.20\%. In the large-obstacle category alone, the adaptive method timed out in 59.70\% of episodes. These outcomes motivate inspecting detours and stalls. A timeout by itself cannot distinguish a stalled policy from a long route or an infeasible layout.
+\textbf{Failure modes.} Held-out timeouts with filtering averaged 29.02\%, 26.27\% and 29.55\% for uniform, fixed and adaptive sampling. Collision rates were 1.22\%, 1.57\% and 1.18\%, respectively. Large obstacles produced the lowest safe success for every method. Here the adaptive policy timed out in 38.95\% of episodes, compared with 31.65\% for fixed scheduling. The category comparisons are descriptive.
 
-\newpage
 \section{Discussion and future work}\label{sec:future}
 Uniform sampling was the strongest baseline for learning efficiency. One possible explanation is that it provided early experience with prolonged obstacle interactions. Another is that the stage controller reacted to noisy estimates of safety and completion. The current design changes exposure, transition timing and within-tier weights together. A control that replays a learned schedule with a different training seed could help separate the effect of feedback from the effect of task order.
 
 The estimates describe this simulator and the fixed evaluation layouts. Paired intervals use ten seed differences and nine degrees of freedom. They do not capture uncertainty over alternative test suites. We treat secondary comparisons as exploratory and have not adjusted for multiple comparisons. The development process also used earlier runs of the same environment. New layout banks and training seeds would provide a stronger independent test.
 
-\textbf{Layout feasibility.} The original random training layouts passed a one-bend route check. Evaluation did not require a certified path. Consequently, a timeout could reflect either a navigation failure or a blocked layout. A planned replication applies the same geometric check across all evaluation arms, with a multi-turn search when the one-bend test fails. Its scores should be reported separately.
+\textbf{Layout feasibility.} Random training layouts required a direct or one-bend path. Evaluation also admitted multi-turn paths. When the simpler test failed, we searched a grid graph and checked every candidate edge against obstacles expanded by the clearance margin. This can exclude feasible routes between grid points. A certified path establishes geometric feasibility, while local observations, noisy control and the time limit can still prevent completion.
 
 \section{Conclusion}
-Across ten matched seeds, adaptive sequencing helped the robot learn faster than a fixed curriculum, while uniform sampling achieved the largest learning-curve area. The adaptive method did not improve final safe success on unseen configurations. The exposure logs suggest a concrete next question: can a controller preserve early practice on difficult layouts while responding to persistent safety errors?
+Across ten matched seeds, uniform sampling achieved the largest held-out learning-curve area. Adaptive sampling improved on fixed scheduling during training, but the final comparisons did not establish an advantage over either baseline. A useful follow-up would hold total hard-task exposure constant while varying how early that practice begins.
 
-\begingroup
-\small
 \bibliographystyle{plainnat}
 \bibliography{study}
-\endgroup
 
-\newpage
+\clearpage
 \appendix
 \section{Reproduction details}
 \subsection*{Controller and optimization}

@@ -53,13 +53,14 @@ The script checks the seed sets and reads saved CSVs. It writes means, standard 
 | `runs/dim2/results/filter_off/` | Secondary evaluation without the safety filter |
 | `runs/dim2/results/` | stage_summary.csv and stage_reviews.csv |
 
-## Report
+## Report and presentation
 
-The [paper draft](report/main_final.pdf) and [LaTeX source](report/main_final.tex) describe the original three-method study. The original evaluation did not require a certified path. Keep those estimates separate from the new evaluation. The original logs and plots are preserved on the local `experiment` branch.
+The [seven-page paper](report/main_final.pdf) and [LaTeX source](report/main_final.tex) report the 30 runs in `runs/dim2/` with route-certified evaluation. The [five-minute PowerPoint](report/presentation.pptx) includes timed speaker notes. A [PDF copy](report/presentation.pdf) is also available.
 
-After a full rerun, `python report/figures.py` regenerates the two paper figures and prints paired differences. Update the draft's evaluation protocol, tables, statistics, discussion and conclusions before rebuilding. The figures script does not rewrite the text.
+To regenerate the paper figures and print the paired differences, run the commands below from the repository root. The statistics in the text and slides are specific to this run set.
 
 ```bash
+python report/figures.py
 cd report
 pdflatex main_final.tex
 bibtex main_final
