@@ -22,6 +22,7 @@
 #   runs/protocol/...     the protocol report (Markdown + CSV), comparison figure and the same plots
 #
 # Options:
+#   --include-v5           include the optional cbf_adaptive_v5 reference in staged comparisons
 #   --aggregate-only       compare seed0 through seed9 for cbf, cbf_fixed and cbf_adaptive from CSVs
 #   --episodes N           evaluation episodes per category (default 200)
 #   --seed N               layout seed of the trajectory figures (default 0)
@@ -47,6 +48,7 @@ SKIP_EVAL=0
 SKIP_VISUALIZATION=0
 SKIP_PLOTS=0
 AGGREGATE_ONLY=0
+methods=(cbf cbf_fixed cbf_adaptive)
 TARGET=""
 
 print_usage() {
@@ -61,6 +63,7 @@ while [ $# -gt 0 ]; do
         --force-eval)         FORCE_EVAL=1; shift ;;
         --skip-eval)          SKIP_EVAL=1; shift ;;
         --skip-visualization) SKIP_VISUALIZATION=1; shift ;;
+        --include-v5)         methods=(cbf cbf_fixed cbf_adaptive_v5 cbf_adaptive); shift ;;
         --aggregate-only)     AGGREGATE_ONLY=1; shift ;;
         --skip-plots)         SKIP_PLOTS=1; shift ;;
         -h|--help)            print_usage; exit 0 ;;
@@ -94,8 +97,6 @@ if [ "${AGGREGATE_ONLY}" = 1 ]; then
         */dim[0-9]*/cbf*/seed*) TARGET="$(dirname "$(dirname "${TARGET}")")" ;;
         */dim[0-9]*/cbf*) TARGET="$(dirname "${TARGET}")" ;;
     esac
-    methods=(cbf cbf_fixed cbf_adaptive)
-    if [ -d "${TARGET}/cbf_adaptive_v5" ]; then methods=(cbf cbf_fixed cbf_adaptive_v5 cbf_adaptive); fi
     exec "${PYTHON}" -m src.analyze_results --dimension_dir "${TARGET}" \
         --expected-seeds 10 --methods "${methods[@]}"
 fi
@@ -175,7 +176,7 @@ if [ "${SKIP_PLOTS}" = 0 ]; then
         if compgen -G "${dimension_dir}/*/seed*/curriculum.csv" >/dev/null ||
            { [ -d "${dimension_dir}/cbf_fixed" ] && [ -d "${dimension_dir}/cbf_adaptive" ]; }; then
             run_step "paired staged analysis for ${dimension_dir}" "${PYTHON}" -m src.analyze_results \
-                --dimension_dir "${dimension_dir}" --output_dir "${dimension_results_dir}"
+                --dimension_dir "${dimension_dir}" --output_dir "${dimension_results_dir}" --methods "${methods[@]}"
         elif [ "$(basename "${parent_dir}")" = "protocol" ]; then
             run_step "protocol report for ${dimension_dir}" "${PYTHON}" -m src.legacy.run_protocol --mode report \
                 --space_dim "${space_dim}" --runs_dir "${parent_dir}" \

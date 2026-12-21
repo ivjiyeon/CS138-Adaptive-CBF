@@ -283,8 +283,6 @@ def analyze_dimension(directory, output, methods=None, filter_state="both", expe
         expected_seeds = 10
     for state in (("on", "off") if filter_state == "both" else (filter_state,)):
         selected = methods or (list(STAGED_METHODS) if staged else list(DEFAULT_GRAPH_METHODS))
-        if not methods and staged and (directory/"cbf_adaptive_v5").is_dir():
-            selected = ["cbf", "cbf_fixed", "cbf_adaptive_v5", "cbf_adaptive"]
         if not methods and not staged and state == "off" and (directory/"cbf_progress").is_dir():
             selected.append("cbf_progress")
         if expected_seeds is not None:

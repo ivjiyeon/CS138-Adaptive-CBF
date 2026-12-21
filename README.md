@@ -20,10 +20,10 @@ The [research paper](report/main_final.pdf) reports V5. V6 uses [eight skills](s
 - V6 training and evaluation require a clearance-safe polyline in 2D. A grid search checks multiple turns when the one-bend test fails. The check is sufficient and can miss feasible routes. It does not guarantee success under noise. All new study arms use identical evaluation seeds and certification, including the V5 reference through `--certify_eval_routes`. Keep historical V5 scores separate.
 - Aggregate analysis writes skill_per_seed.csv and skill_averages.csv under the dimension directory. Compare the last pooled probe outcomes and final sampling probabilities to the fraction of PPO steps spent on each cell. These are training diagnostics.
 
-After setup, submit the V6 comparison explicitly. The unqualified job script still defaults to V4. Jobs 0–29 cover uniform, fixed and adaptive V6. Jobs 30–39 add the V5 adaptive reference. Run analysis after all jobs finish.
+After setup, submit the V6 comparison explicitly. The unqualified job script still defaults to V4. Jobs 0–29 cover uniform, fixed and adaptive V6. Optionally extend the array to 0–39 to train the V5 adaptive reference. Staged comparisons default to the three main methods even when V5 is present. Add `--include-v5` to the analysis command for the four-method comparison. Run analysis after the selected jobs finish.
 
 ```bash
-STAGE_VARIANT=v6 sbatch --array=0-39 run_parallel_experiments.sbatch
+STAGE_VARIANT=v6 sbatch --array=0-29 run_parallel_experiments.sbatch
 bash analyze_runs.sh runs/parallel/project_v6_staged/dim2 --aggregate-only
 ```
 
