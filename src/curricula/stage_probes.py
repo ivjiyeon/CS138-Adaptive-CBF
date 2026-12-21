@@ -2,6 +2,7 @@
 import numpy as np
 
 from src.curricula.continuous_curriculum import interpolate_category
+from src.curricula.skills import skill_task
 from src.vector_env import VectorizedCBFNavEnv
 
 
@@ -9,10 +10,15 @@ def evaluate_stage(sampler, config, agent, per_tier, seed, structured_fraction):
     # Use fresh, matched layouts across methods, independent of held-out seeds.
     bank, noise = np.random.SeedSequence([723411, seed, sampler.reviews]).spawn(2)
     rng = np.random.default_rng(bank)
-    n = 3 * per_tier
-    levels = (np.arange(n) + rng.random(n)) / n
-    tasks = [interpolate_category(level, sampler.anchors) for level in levels]
-    env = VectorizedCBFNavEnv(config, num_envs=n, categories=[sampler.anchors.hardest],
+    n = len(sampler.tiers) * per_tier
+    if sampler.variant == "v6":
+        if per_tier % sampler.width:
+            raise ValueError("V6 needs balanced skill probes")
+        tasks = [skill_task(i // (per_tier // sampler.width)) for i in range(n)]
+    else:
+        levels = (np.arange(n) + rng.random(n)) / n
+        tasks = [interpolate_category(level, sampler.anchors) for level in levels]
+    env = VectorizedCBFNavEnv(config, num_envs=n, categories=tasks,
                                category_sampler=lambda i: (tasks[i], i//per_tier),
                                structured_fraction=structured_fraction, seed=rng)
     outcomes = {}

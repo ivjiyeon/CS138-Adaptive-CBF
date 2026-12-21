@@ -35,6 +35,8 @@ import numpy as np
 from matplotlib.ticker import FuncFormatter
 
 from src.config import ALL_CATEGORIES, HELD_OUT_CATEGORIES
+from src.curricula.staged import TIERS
+from src.curricula.skills import SKILLS
 from src.paths import results_directory_for
 
 METHOD_ORDER = ["rl", "cbf", "cbf_fixed", "cbf_adaptive", "cbf_learnability", "cbf_adaptive_pref", "sparse_only", "curriculum"]
@@ -43,6 +45,7 @@ METHOD_LABELS = {
     "cbf": "CBF + uniform",
     "cbf_fixed": "CBF-RL + fixed curriculum",
     "cbf_adaptive": "CBF-RL + adaptive curriculum",
+    "cbf_adaptive_v5": "CBF + adaptive V5",
     "cbf_learnability": "CBF + continuous learnability",
     "cbf_progress": "CBF-aware learning progress",
     "cbf_adaptive_pref": "CBF-RL + adaptive curriculum + adaptive safety",
@@ -170,6 +173,7 @@ def method_color(method_name):
         "cbf": "#166690",
         "cbf_learnability": "#cd571e",
         "cbf_adaptive": "#bf501f",
+        "cbf_adaptive_v5": "#77539c",
         "cbf_fixed": "#308458",
         "sparse_only": "tab:orange",
         "curriculum": "tab:blue",
@@ -540,15 +544,16 @@ def plot_stages(runs_by_method, results_dir):
     colors = ("#276e83", "#e4ae43", "#a84439")
     for (name, runs), (left, right) in zip(runs_by_method.items(), axes):
         steps = runs[0]["stages"]["step"]
-        tiers = ("easy","medium","hard")
+        tiers, palette = TIERS, colors
+        width = len(SKILLS) if "prob_skill_sparse" in runs[0]["stages"] else 3
         mix = np.mean([[r["stages"]["prob_"+tier] for tier in tiers] for r in runs], axis=0)
-        left.stackplot(steps, mix, colors=colors, labels=tiers, step="post")
+        left.stackplot(steps, mix, colors=palette, labels=tiers, step="post")
         left.set_ylabel(method_label(name), fontsize=9)
         left.set(xlabel="Training steps", ylim=(0,1))
         format_steps_axis(left)
-        totals = np.array([[r["metrics"][f"steps_difficulty_bin{i}"][-1] for i in range(9)] for r in runs])
-        shares = totals.reshape(len(runs),3,3).sum(axis=2)/totals.sum(axis=1,keepdims=True)
-        right.bar(tiers, shares.mean(axis=0), yerr=shares.std(axis=0), color=colors, capsize=3)
+        totals = np.array([[r["metrics"][f"steps_difficulty_bin{i}"][-1] for i in range(width*len(tiers))] for r in runs])
+        shares = totals.reshape(len(runs),len(tiers),width).sum(axis=2)/totals.sum(axis=1,keepdims=True)
+        right.bar(tiers, shares.mean(axis=0), yerr=shares.std(axis=0), color=palette, capsize=3)
         right.set_ylim(0,1)
     axes[0,0].set_title("Episode sampling probability · mean over seeds")
     axes[0,1].set_title("Share of PPO steps · mean ± SD")

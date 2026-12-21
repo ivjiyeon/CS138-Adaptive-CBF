@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from src.curricula.staged import TIERS
+
 
 def summarize(path):
     history = pd.read_csv(path)
@@ -24,9 +26,10 @@ def summarize(path):
         summary[f'first_stage_{stage}'] = history.loc[history.stage == stage,'step'].min()
     # Diagnostic counts compare each single review with the original V4 rule.
     # Multiple conditions may fail together. They are not disjoint counts.
+    tiers = TIERS
     gates = []
     for tier, group in reviews.groupby('review_tier'):
-        gates.append(dict(**run, tier=('easy','medium','hard')[int(tier)], reviews=len(group),
+        gates.append(dict(**run, tier=tiers[int(tier)], reviews=len(group),
                           mean_timeout=group.review_timeout.mean(),
                           mean_safe_success=group.review_safe_success.mean(),
                           timeout_failures=(group.review_timeout>.20).sum(),

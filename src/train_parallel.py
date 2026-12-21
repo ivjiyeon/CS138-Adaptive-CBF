@@ -15,6 +15,7 @@ import torch
 from src.agent import PPOAgent
 from src.config import ALL_CATEGORIES, Category, EnvConfig, PPOConfig, paper_matched_env_config
 from src.curricula.continuous_curriculum import DifficultyAnchors
+from src.curricula.skills import SKILLS, skill_task
 from src.curricula.staged import StagedCurriculum
 from src.curricula.stage_probes import evaluate_stage
 from src.curricula.progress import ProgressCurriculum, paired_probes
@@ -57,8 +58,9 @@ def build_parallel_argument_parser():
     parser.add_argument("--minibatch_size", type=int, default=1024, help="PPO minibatch size")
     parser.add_argument("--policy_memory", action="store_true")
     parser.add_argument("--structured_fraction", type=float, default=0.)
-    parser.add_argument("--staged_pool", action="store_true", help="Shared nine-bin uniform/fixed/adaptive experiment")
-    parser.add_argument("--stage_variant", choices=("v1","v2","v3","v4","v5"), default="v4")
+    parser.add_argument("--staged_pool", action="store_true", help="Shared continuous uniform/fixed/adaptive experiment")
+    parser.add_argument("--certify_eval_routes", action="store_true")
+    parser.add_argument("--stage_variant", choices=("v1","v2","v3","v4","v5","v6"), default="v4")
     parser.add_argument("--stage_review_steps", type=int, default=100_000)
     parser.add_argument("--stage_probe_episodes", type=int, default=32, help="Complete episodes per tier per review")
     parser.add_argument("--stage_window", type=int, default=None)
@@ -94,7 +96,10 @@ def build_environment_config(arguments):
     use_cbf = arguments.safety == "cbf"
     obstacle_count_scale = (arguments.obstacle_count_scale if arguments.obstacle_count_scale is not None
                             else (3.0 if arguments.space_dim == 3 else 1.0))
-    shared_options = dict(policy_memory=arguments.policy_memory, space_dim=arguments.space_dim, adaptive_safety=arguments.adaptive_safety,
+    certify = arguments.certify_eval_routes or (arguments.staged_pool and arguments.stage_variant == "v6")
+    if certify and arguments.space_dim != 2:
+        raise ValueError("Certified layouts require 2D")
+    shared_options = dict(certify_eval_routes=certify, policy_memory=arguments.policy_memory, space_dim=arguments.space_dim, adaptive_safety=arguments.adaptive_safety,
                           apply_filter=use_cbf, obstacle_count_scale=obstacle_count_scale)
     for option_name in ("step_reward", "goal_bonus"):
         if getattr(arguments, option_name) is not None:
@@ -197,6 +202,11 @@ def train_parallel(arguments):
     candidate_categories = [ALL_CATEGORIES[index] for index in pool_indices]
     if continuous_pool:
         candidate_categories += [DEFAULT_DIFFICULTY_ANCHORS.easiest, DEFAULT_DIFFICULTY_ANCHORS.hardest]
+    skills = arguments.staged_pool and arguments.stage_variant == "v6"
+    if skills:
+        if env_config.obstacle_count_scale != 1 or arguments.stage_probe_episodes % len(SKILLS):
+            raise ValueError("V6 needs unscaled counts and a multiple of eight probes per tier")
+        candidate_categories.extend(skill_task(i) for i in range(sampler.bins))
     if arguments.structured_fraction and arguments.space_dim != 2:
         raise ValueError("Structured tasks require 2D. Set --structured_fraction 0 for 3D.")
     vector_env = VectorizedCBFNavEnv(
@@ -204,7 +214,7 @@ def train_parallel(arguments):
         max_obstacles=max(env_config.obstacle_count(category) for category in candidate_categories),
         category_sampler=sample_category, seed=arguments.seed, structured_fraction=arguments.structured_fraction,
         family_sampler=sampler.family if continuous_pool and not arguments.staged_pool else None)
-    family_counts = dict(random=0, gate=0, detour=0, trap=0)
+    family_counts = dict.fromkeys(SKILLS, 0) if skills else dict(random=0, gate=0, detour=0, trap=0)
     evaluation_env = CBFNavEnv(env_config)
 
     agent = PPOAgent(vector_env.observation_dim, vector_env.action_dim,

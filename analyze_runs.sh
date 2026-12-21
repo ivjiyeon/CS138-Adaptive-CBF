@@ -94,8 +94,10 @@ if [ "${AGGREGATE_ONLY}" = 1 ]; then
         */dim[0-9]*/cbf*/seed*) TARGET="$(dirname "$(dirname "${TARGET}")")" ;;
         */dim[0-9]*/cbf*) TARGET="$(dirname "${TARGET}")" ;;
     esac
+    methods=(cbf cbf_fixed cbf_adaptive)
+    if [ -d "${TARGET}/cbf_adaptive_v5" ]; then methods=(cbf cbf_fixed cbf_adaptive_v5 cbf_adaptive); fi
     exec "${PYTHON}" -m src.analyze_results --dimension_dir "${TARGET}" \
-        --expected-seeds 10 --methods cbf cbf_fixed cbf_adaptive
+        --expected-seeds 10 --methods "${methods[@]}"
 fi
 
 steps_ok=0

@@ -21,6 +21,7 @@ class Category:
     num_obstacles: int
     radius_range: tuple
     noise_std: float
+    skill_tier: int = -1
 
 
 # Ordered roughly easy -> hard (the 'fixed' curriculum relies on this order).
@@ -171,6 +172,7 @@ class EnvConfig:
     randomize_start_goal: bool = False
     min_start_goal_distance: float = 4.0
     reward_scale: float = 1.0
+    certify_eval_routes: bool = False
 
     def obstacle_count(self, category):
         """Number of obstacles generated for a category after applying obstacle_count_scale.

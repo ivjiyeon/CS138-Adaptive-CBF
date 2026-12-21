@@ -2,6 +2,42 @@
 
 Does a curriculum guided by navigation performance and CBF feedback improve held-out safe success over uniform sampling? This experiment compares three PPO training methods in the same 2D environment. It follows the safety metrics and sampling rule in [the proposal](CS138_Project_Proposal_Jiyeon_Siddharth.pdf), sections 3.3–3.4, with an added timeout-aware stage controller.
 
+## Versions and current study
+
+| Version | Pools | Main change |
+|---|---:|---|
+| V1 | 3 | Review recent training completions |
+| V2 | 3 | Run independent probes to termination or timeout |
+| V3 | 3 | Start adaptive sampling at 70/20/10 |
+| V4 | 3 | Increase softmax coefficient to 3 and history to 128 |
+| V5 | 3 | Pool two reviews and set tier-specific timeout limits |
+| V6 | 8 × 3 | Target skill-specific weaknesses with balanced probes |
+
+The [research paper](report/main_final.pdf) reports V5. V6 uses [eight skills](src/curricula/skills.py) at easy, medium and hard levels. Four families vary clutter, density, obstacle size or disturbance. Four generate gates, detours, alternating barriers and traps. The skill determines layout type, overriding the legacy structured fraction.
+
+- Uniform samples the 24 cells equally. Fixed and adaptive use the same five mixtures from the V5 adaptive schedule. Fixed advances every fifth of training and weights skills equally. Adaptive keeps V5 promotion and rollback rules.
+- Each review uses four complete episodes per cell by default (96 total). Set probe episodes per tier to a multiple of eight. Within each tier, adaptive sampling scores the last two reviews using 50% competence deficit, 25% timeout rate and 25% CBF risk. Competence below 35% or timeouts above 65% shift 60% of that score to the same skill one level easier. Softmax and 20% uniform exploration determine skill probabilities. This uses training probes only.
+- V6 training and evaluation require a clearance-safe polyline in 2D. A grid search checks multiple turns when the one-bend test fails. The check is sufficient and can miss feasible routes. It does not guarantee success under noise. All new study arms use identical evaluation seeds and certification, including the V5 reference through `--certify_eval_routes`. Keep historical V5 scores separate.
+- Aggregate analysis writes skill_per_seed.csv and skill_averages.csv under the dimension directory. Compare the last pooled probe outcomes and final sampling probabilities to the fraction of PPO steps spent on each cell. These are training diagnostics.
+
+After setup, submit the V6 comparison explicitly. The unqualified job script still defaults to V4. Jobs 0–29 cover uniform, fixed and adaptive V6. Jobs 30–39 add the V5 adaptive reference. Run analysis after all jobs finish.
+
+```bash
+STAGE_VARIANT=v6 sbatch --array=0-39 run_parallel_experiments.sbatch
+bash analyze_runs.sh runs/parallel/project_v6_staged/dim2 --aggregate-only
+```
+
+To rebuild the paper from the V5 logs with a TeX installation, run
+
+```bash
+python report/figures.py
+cd report
+pdflatex main_final.tex
+bibtex main_final
+pdflatex main_final.tex
+pdflatex main_final.tex
+```
+
 ## Run the experiment
 
 From the repository root, install the dependencies and run the tests.

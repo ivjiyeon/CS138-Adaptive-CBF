@@ -5,6 +5,7 @@
 #
 # Submit (from the project root):
 #   mkdir -p logs runs
+#   STAGE_VARIANT=v6 sbatch --array=0-39 run_parallel_experiments.sbatch  # includes V5 reference
 #   sbatch run_parallel_experiments.sbatch                                   # project reward settings
 #   sbatch --export=ALL,REWARD_PRESET=paper run_parallel_experiments.sbatch  # paper settings -> runs/parallel/paper_v4_staged/
 #   sbatch --export=ALL,SPACE_DIM=3,EXTRA_FLAGS="--policy_memory" run_parallel_experiments.sbatch          # 3D
@@ -66,6 +67,19 @@ case "${METHOD_INDEX}" in
   1) RUN_NAME="cbf_fixed";  METHOD_FLAGS="--safety cbf --curriculum fixed" ;;
   2) RUN_NAME="cbf_adaptive"; METHOD_FLAGS="--safety cbf --curriculum adaptive" ;;
 esac
+
+# IDs 0..29 keep the original three-arm mapping. Add a V5 control for V6.
+if (( SLURM_ARRAY_TASK_ID >= 30 )); then
+    if [[ "$STAGE_VARIANT" != v6 ]] || (( SLURM_ARRAY_TASK_ID >= 40 )); then
+        echo "Tasks 30..39 are reserved for the V6 study's V5 reference" >&2
+        exit 1
+    fi
+    SEED=$((SLURM_ARRAY_TASK_ID - 30))
+    RUN_NAME=cbf_adaptive_v5
+    METHOD_FLAGS="--safety cbf --curriculum adaptive"
+    EXTRA_FLAGS="$EXTRA_FLAGS --certify_eval_routes"
+    STAGE_VARIANT=v5
+fi
 
 OUTPUT_DIR="runs/parallel/${REWARD_PRESET}${RUN_TAG}/dim${SPACE_DIM}/${RUN_NAME}/seed${SEED}"
 mkdir -p "${OUTPUT_DIR}"

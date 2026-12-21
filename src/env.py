@@ -72,7 +72,18 @@ class CBFNavEnv(gym.Env):
         else:
             self.category_index = options.get("category", 0)
             self.category = self.categories[self.category_index]
-        self._sample_layout()
+        if self.config.certify_eval_routes:
+            from src.layouts import feasible_route
+            for _ in range(500):
+                self._sample_layout()
+                if (len(self.obstacle_radii) == self.config.obstacle_count(self.category)
+                        and feasible_route(self.start_position, self.goal_position,
+                                           self.obstacle_centers, self.obstacle_radii, self.config)):
+                    break
+            else:
+                raise RuntimeError("No certified evaluation layout after 500 draws")
+        else:
+            self._sample_layout()
         self.previous_control = np.zeros(self.space_dim)
         self.step_count = 0
         self.ever_violated = False   # becomes True once the robot enters the unsafe set {h < 0}

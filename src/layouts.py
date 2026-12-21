@@ -61,3 +61,38 @@ def has_clear_route(start, goal, centers, radii, config):
         residual = offsets - t[:,:,None]*vectors[:,None,:]
         clear &= ((residual**2).sum(2) > (radii+config.min_safety_distance)**2).all(1)
     return clear.any()
+
+
+def clear_segments(a, b, centers, radii, margin):
+    """Check the entire line segment against each inflated disc."""
+    v = b - a
+    delta = centers - a[:, None]
+    t = np.sum(delta*v[:, None], axis=-1) / np.maximum((v*v).sum(1)[:, None], 1e-12)
+    residual = delta - np.clip(t, 0, 1)[..., None]*v[:, None]
+    return ((residual**2).sum(-1) > (radii + margin)**2).all(1)
+
+
+def feasible_route(start, goal, centers, radii, config):
+    """Certify a polyline, including multi-turn routes. Failure is inconclusive."""
+    if config.space_dim != 2:
+        raise ValueError("Route certification requires 2D")
+    if has_clear_route(start, goal, centers, radii, config):
+        return True
+    from scipy.spatial import cKDTree
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import breadth_first_order
+
+    bound = config.world_size/2 - config.min_safety_distance - .01
+    axis = np.linspace(-bound, bound, 25)
+    grid = np.array(np.meshgrid(axis, axis)).reshape(2, -1).T
+    margin = config.min_safety_distance
+    free = (((grid[:, None] - centers)**2).sum(-1) > (radii + margin)**2).all(1)
+    points = np.vstack([start, goal, grid[free]])
+    edges = cKDTree(points).query_pairs(1.5*(axis[1]-axis[0]), output_type="ndarray")
+    # Connect off-grid endpoints to all visible nodes.
+    nodes = np.arange(2, len(points))
+    i, j = np.vstack([edges, np.stack([nodes*0, nodes], 1),
+                      np.stack([nodes*0+1, nodes], 1)]).T
+    ok = clear_segments(points[i], points[j], centers, radii, margin)
+    graph = csr_matrix((np.ones(ok.sum()), (i[ok], j[ok])), shape=(len(points),)*2)
+    return 1 in breadth_first_order(graph, 0, directed=False, return_predecessors=False)
