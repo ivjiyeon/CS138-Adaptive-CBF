@@ -16,6 +16,7 @@ from src.agent import PPOAgent
 from src.config import ALL_CATEGORIES, Category, EnvConfig, PPOConfig, paper_matched_env_config
 from src.curricula.continuous_curriculum import DifficultyAnchors
 from src.curricula.staged import StagedCurriculum
+from src.curricula.stage_probes import evaluate_stage
 from src.curricula.progress import ProgressCurriculum, paired_probes
 from src.evaluate import run_episodes
 from src.curricula.curriculum import CategoryStatistics, Curriculum
@@ -57,7 +58,11 @@ def build_parallel_argument_parser():
     parser.add_argument("--policy_memory", action="store_true")
     parser.add_argument("--structured_fraction", type=float, default=0.)
     parser.add_argument("--staged_pool", action="store_true", help="Shared nine-bin uniform/fixed/adaptive experiment")
-    parser.add_argument("--stage_window", type=int, default=64)
+    parser.add_argument("--stage_variant", choices=("v1","v2","v3","v4","v5"), default="v4")
+    parser.add_argument("--stage_review_steps", type=int, default=100_000)
+    parser.add_argument("--stage_probe_episodes", type=int, default=32, help="Complete episodes per tier per review")
+    parser.add_argument("--stage_window", type=int, default=None)
+    parser.set_defaults(softmax_beta=None)
     parser.add_argument("--stage_exploration", type=float, default=.2)
     parser.add_argument("--matched_pool", action="store_true", help="Uniform continuous control for learnability")
     parser.add_argument("--learnability_bins", type=int, default=10, help="difficulty bins of --curriculum learnability")
@@ -151,8 +156,11 @@ def train_parallel(arguments):
     if arguments.probes_per_bin < 1 or arguments.eval_every < 1:
         raise ValueError("Probe count and evaluation interval must be positive")
     if arguments.staged_pool:
+        if arguments.stage_review_steps < 1 or arguments.stage_probe_episodes < 1:
+            raise ValueError("Stage review steps and episodes must be positive")
         sampler = StagedCurriculum(DEFAULT_DIFFICULTY_ANCHORS, arguments.curriculum, arguments.seed,
-                                   arguments.softmax_beta, arguments.stage_exploration, arguments.stage_window)
+                                   arguments.softmax_beta, arguments.stage_exploration, arguments.stage_window,
+                                   arguments.stage_variant)
     elif continuous_pool:
         sampler = ProgressCurriculum(DEFAULT_DIFFICULTY_ANCHORS, arguments.learnability_bins,
                                      arguments.progress_window, arguments.learnability_uniform_mix,
@@ -161,7 +169,7 @@ def train_parallel(arguments):
     else:
         discrete_curriculum = Curriculum(
             len(pool_indices), mode=arguments.curriculum,
-            softmax_beta=arguments.softmax_beta, min_probability_per_category=arguments.min_category_probability,
+            softmax_beta=1. if arguments.softmax_beta is None else arguments.softmax_beta, min_probability_per_category=arguments.min_category_probability,
             progress_weight=arguments.progress_weight, probability_smoothing=arguments.probability_smoothing,
             seed=arguments.seed)
         category_statistics = CategoryStatistics(len(pool_indices))
@@ -227,12 +235,17 @@ def train_parallel(arguments):
     loss_writer.writeheader()
     total_env_steps = 0
     recent_episode_outcomes = []
+    next_review = arguments.stage_review_steps
     begin_time = time.time()
 
     for update_index in range(num_updates):
         if not arguments.no_lr_anneal:
             agent.set_learning_rate(base_learning_rate * (1.0 - update_index / num_updates))
         training_progress["fraction"] = update_index / num_updates
+        if arguments.staged_pool and arguments.stage_variant != "v1" and total_env_steps >= next_review:
+            evaluate_stage(sampler, env_config, agent, arguments.stage_probe_episodes,
+                           arguments.seed, arguments.structured_fraction)
+            next_review = (total_env_steps // arguments.stage_review_steps + 1)*arguments.stage_review_steps
         if continuous_pool:
             sampler.update(training_progress["fraction"])
         if stage_file:

@@ -2,7 +2,7 @@
 # analyze_runs.sh - run evaluation, visualization and comparison plots for finished training runs.
 #
 # Usage (from the project root):
-#   bash analyze_runs.sh runs/parallel/project_staged/dim2  # final comparison and per-run figures
+#   bash analyze_runs.sh runs/parallel/project_v4_staged/dim2  # final comparison and per-run figures
 #   bash analyze_runs.sh all                              # every run below runs/
 #   bash analyze_runs.sh runs/protocol/dim2               # one dimension folder of the protocol
 #   bash analyze_runs.sh runs/experiments                 # all dimensions of the broad experiment
@@ -22,6 +22,7 @@
 #   runs/protocol/...     the protocol report (Markdown + CSV), comparison figure and the same plots
 #
 # Options:
+#   --aggregate-only       compare seed0 through seed9 for cbf, cbf_fixed and cbf_adaptive from CSVs
 #   --episodes N           evaluation episodes per category (default 200)
 #   --seed N               layout seed of the trajectory figures (default 0)
 #   --categories "a b c"   categories drawn in the trajectory figure (default "dense dense_noisy heldout_dense")
@@ -45,6 +46,7 @@ FORCE_EVAL=0
 SKIP_EVAL=0
 SKIP_VISUALIZATION=0
 SKIP_PLOTS=0
+AGGREGATE_ONLY=0
 TARGET=""
 
 print_usage() {
@@ -59,6 +61,7 @@ while [ $# -gt 0 ]; do
         --force-eval)         FORCE_EVAL=1; shift ;;
         --skip-eval)          SKIP_EVAL=1; shift ;;
         --skip-visualization) SKIP_VISUALIZATION=1; shift ;;
+        --aggregate-only)     AGGREGATE_ONLY=1; shift ;;
         --skip-plots)         SKIP_PLOTS=1; shift ;;
         -h|--help)            print_usage; exit 0 ;;
         -*)                   echo "Unknown option: $1" >&2; print_usage >&2; exit 1 ;;
@@ -83,6 +86,16 @@ TARGET="${TARGET%/}"
 if [ ! -e "${TARGET}" ]; then
     echo "Folder not found: ${TARGET}" >&2
     exit 1
+fi
+
+if [ "${AGGREGATE_ONLY}" = 1 ]; then
+    if [ -d "${TARGET}/dim2" ]; then TARGET="${TARGET}/dim2"; fi
+    case "${TARGET}" in
+        */dim[0-9]*/cbf*/seed*) TARGET="$(dirname "$(dirname "${TARGET}")")" ;;
+        */dim[0-9]*/cbf*) TARGET="$(dirname "${TARGET}")" ;;
+    esac
+    exec "${PYTHON}" -m src.analyze_results --dimension_dir "${TARGET}" \
+        --expected-seeds 10 --methods cbf cbf_fixed cbf_adaptive
 fi
 
 steps_ok=0
@@ -157,7 +170,8 @@ if [ "${SKIP_PLOTS}" = 0 ]; then
         dimension_results_dir="$(mirrored_results_dir "${dimension_dir}")"
         echo ""
         echo "=== ${dimension_dir}  ->  ${dimension_results_dir}"
-        if compgen -G "${dimension_dir}/*/seed*/curriculum.csv" >/dev/null; then
+        if compgen -G "${dimension_dir}/*/seed*/curriculum.csv" >/dev/null ||
+           { [ -d "${dimension_dir}/cbf_fixed" ] && [ -d "${dimension_dir}/cbf_adaptive" ]; }; then
             run_step "paired staged analysis for ${dimension_dir}" "${PYTHON}" -m src.analyze_results \
                 --dimension_dir "${dimension_dir}" --output_dir "${dimension_results_dir}"
         elif [ "$(basename "${parent_dir}")" = "protocol" ]; then

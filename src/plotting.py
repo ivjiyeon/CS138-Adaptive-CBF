@@ -93,7 +93,7 @@ def read_final_evaluation_csv(path):
     for row in rows:
         for column_name in row:
             if column_name not in ("category", "split", "filter"):
-                row[column_name] = float(row[column_name])
+                row[column_name] = float(row[column_name] or "nan")
     return rows
 
 

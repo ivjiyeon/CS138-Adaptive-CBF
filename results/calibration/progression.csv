@@ -1,0 +1,7 @@
+preset,seed,variant,reviews,promotions,rollbacks,last_stage,first_stage_1,first_stage_2,first_stage_3,first_stage_4
+project_v4_calibration,seed100,4,19,1,0,1,704512,,,
+project_v4_calibration,seed101,4,19,1,0,1,704512,,,
+project_v4_calibration,seed102,4,19,1,0,1,1105920,,,
+project_v5_calibration,seed100,5,19,3,0,3,704512,1007616.0,1802240.0,
+project_v5_calibration,seed101,5,19,2,0,2,704512,1204224.0,,
+project_v5_calibration,seed102,5,19,4,0,4,1105920,1302528.0,1507328.0,1703936.0

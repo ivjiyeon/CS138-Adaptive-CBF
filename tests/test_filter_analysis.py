@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import numpy as np
 import pandas as pd
 
 from src.analyze_results import compare
@@ -50,3 +51,39 @@ class FilterAnalysisTests(unittest.TestCase):
         (self.root/'cbf'/'seed0').rename(self.root/'cbf'/'seed1')
         with self.assertRaisesRegex(ValueError,'same seeds'):
             compare(self.root,self.root/'on',self.methods)
+
+    @patch('src.analyze_results.make_all_plots')
+    @patch('builtins.print')
+    def test_ten_seed_method_means_and_missing_seed(self, *_):
+        from src.analyze_results import analyze_dimension, STAGED_METHODS
+        dimension = self.root/'dim2'
+        template = self.root/'cbf'/'seed0'
+        for i, method in enumerate(STAGED_METHODS):
+            for j in range(10):
+                folder = dimension/method/f'seed{j}'
+                folder.mkdir(parents=True)
+                value = .1*i + .05*j
+                final = pd.read_csv(template/'final_evaluation.csv')
+                final['safe_success'] = np.where(final['filter']=='on', value, 1-value)
+                final.to_csv(folder/'final_evaluation.csv',index=False)
+                metrics = pd.read_csv(template/'metrics.csv')
+                for split in ('seen','heldout'):
+                    metrics[split+'_safe_success'] = [0,value,value]
+                    metrics['off_'+split+'_safe_success'] = [1,1-value,1-value]
+                metrics.to_csv(folder/'metrics.csv',index=False)
+        analyze_dimension(dimension,self.root/'out',expected_seeds=10)
+        for state, expected in [('on',[.225,.325,.425]), ('off',[.775,.675,.575])]:
+            output = self.root/'out'/f'filter_{state}'
+            means = pd.read_csv(output/'method_averages.csv').set_index('method')
+            self.assertEqual(list(means.index),list(STAGED_METHODS))
+            self.assertTrue(means.num_seeds.eq(10).all())
+            np.testing.assert_allclose(means.heldout_safe_success_mean,expected)
+            np.testing.assert_allclose(means.heldout_safe_success_std,np.std(np.arange(10)*.05))
+            curves = pd.read_csv(output/'learning_curve_averages.csv')
+            np.testing.assert_allclose(curves.loc[curves.step==2,'seen_safe_success_mean'],expected)
+            pairs = pd.read_csv(output/'paired.csv')
+            self.assertEqual(len(pairs[pairs.metric=='heldout_safe_success']),3)
+            self.assertTrue(pairs.seeds.eq(10).all())
+        (dimension/'cbf_fixed'/'seed9').rename(self.root/'missing')
+        with self.assertRaisesRegex(ValueError,'cbf_fixed missing seed9'):
+            analyze_dimension(dimension,self.root/'out',expected_seeds=10)

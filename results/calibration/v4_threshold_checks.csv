@@ -1,0 +1,16 @@
+preset,seed,variant,tier,reviews,mean_timeout,mean_safe_success,timeout_failures,competence_failures,success_failures,violation_failures,intervention_failures
+project_v4_calibration,seed100,4,easy,7,0.29017857142857145,0.6830357142857143,3,3,3,3,0
+project_v4_calibration,seed100,4,medium,12,0.25,0.7291666666666666,9,6,0,0,0
+project_v4_calibration,seed101,4,easy,7,0.24107142857142858,0.7053571428571429,2,2,2,2,0
+project_v4_calibration,seed101,4,medium,12,0.22916666666666666,0.7421875,8,5,1,1,0
+project_v4_calibration,seed102,4,easy,11,0.15625,0.8039772727272727,3,3,3,5,0
+project_v4_calibration,seed102,4,medium,8,0.234375,0.7421875,6,5,0,0,0
+project_v5_calibration,seed100,5,easy,7,0.29017857142857145,0.6830357142857143,3,3,3,3,0
+project_v5_calibration,seed100,5,medium,3,0.22916666666666666,0.71875,3,1,0,0,0
+project_v5_calibration,seed100,5,hard,9,0.28125,0.6319444444444444,7,7,4,0,0
+project_v5_calibration,seed101,5,easy,7,0.24107142857142858,0.7053571428571429,2,2,2,2,0
+project_v5_calibration,seed101,5,medium,5,0.225,0.725,3,2,1,1,0
+project_v5_calibration,seed101,5,hard,7,0.27232142857142855,0.6696428571428571,6,6,3,0,0
+project_v5_calibration,seed102,5,easy,11,0.15625,0.8039772727272727,3,3,3,5,0
+project_v5_calibration,seed102,5,medium,2,0.21875,0.765625,2,1,0,0,0
+project_v5_calibration,seed102,5,hard,6,0.25,0.6770833333333334,5,3,2,0,0

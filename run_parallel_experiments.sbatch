@@ -6,7 +6,7 @@
 # Submit (from the project root):
 #   mkdir -p logs runs
 #   sbatch run_parallel_experiments.sbatch                                   # project reward settings
-#   sbatch --export=ALL,REWARD_PRESET=paper run_parallel_experiments.sbatch  # paper settings -> runs/parallel/paper_staged/
+#   sbatch --export=ALL,REWARD_PRESET=paper run_parallel_experiments.sbatch  # paper settings -> runs/parallel/paper_v4_staged/
 #   sbatch --export=ALL,SPACE_DIM=3,EXTRA_FLAGS="--policy_memory" run_parallel_experiments.sbatch          # 3D
 #   sbatch --array=0-2 run_parallel_experiments.sbatch                       # seed 0 only
 #   sbatch --array=0-29 run_parallel_experiments.sbatch                      # 10 seeds
@@ -15,7 +15,7 @@
 # Outputs: runs/parallel/<REWARD_PRESET><RUN_TAG>/dim<D>/<method>/seed<N>/  (model.pt, metrics.csv, train_losses.csv,
 # final_evaluation.csv/.txt). Afterwards (login node):
 #
-#   bash analyze_runs.sh runs/parallel/project_staged/dim2
+#   bash analyze_runs.sh runs/parallel/project_v4_staged/dim2
 # PPO policy inference and optimization run on the allocated GPU; NumPy vectorized environments stay on CPU.
 # TODO: edit the partition / account lines and the environment setup block for your cluster.
 
@@ -51,7 +51,8 @@ TOTAL_STEPS="${TOTAL_STEPS:-${DEFAULT_STEPS}}"   # environment steps per run
 EVAL_EVERY="${EVAL_EVERY:-20}"                   # PPO updates between evaluations (20 * 8192 = every ~164k steps)
 EVAL_EPISODES="${EVAL_EPISODES:-10}"             # episodes per category per evaluation during training
 FINAL_EVAL_EPISODES="${FINAL_EVAL_EPISODES:-200}"  # episodes per category in the final evaluation table
-RUN_TAG="${RUN_TAG:-_staged}"                           # suffix of the output folder, e.g. _imit0
+STAGE_VARIANT="${STAGE_VARIANT:-v4}"
+RUN_TAG="${RUN_TAG:-_${STAGE_VARIANT}_staged}"                           # suffix of the output folder, e.g. _imit0
 EXTRA_FLAGS="${EXTRA_FLAGS:---policy_memory --structured_fraction 0.5}"                   # any extra train_parallel.py flags
 DEVICE="${DEVICE:-cuda}"                          # set DEVICE=cpu to run PPO on CPU instead
 
@@ -73,7 +74,7 @@ echo "Job ${SLURM_JOB_ID} task ${SLURM_ARRAY_TASK_ID}: ${RUN_NAME}, seed ${SEED}
 echo "Output directory: ${OUTPUT_DIR}"
 
 # ---------------------------------------------------------------- train + final evaluation
-python -m src.train_parallel --staged_pool ${METHOD_FLAGS} ${EXTRA_FLAGS} \
+python -m src.train_parallel --staged_pool --stage_variant "${STAGE_VARIANT}" ${METHOD_FLAGS} ${EXTRA_FLAGS} \
     --device "${DEVICE}" \
     --reward_preset "${REWARD_PRESET}" \
     --num_envs "${NUM_ENVS}" \

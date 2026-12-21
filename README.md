@@ -26,13 +26,27 @@ sbatch run_parallel_experiments.sbatch
 
 The 30 jobs cover seeds 0–9. Task ID is three times the seed plus method index. Each job uses 256 environments and 32 rollout steps. The requested 2,000,000-step budget yields 244 whole PPO updates, or 1,998,848 steps. Checkpoints evaluate ten episodes per reference category every 20 updates and after the final update. Final evaluations use 200 episodes per category and filter state. Use a new `RUN_TAG` for repeat studies to avoid overwriting runs.
 
-After all jobs finish, run [analyze_runs.sh](analyze_runs.sh) from the project root. It reuses saved evaluation CSVs, renders per-run tables and trajectories, and generates paired comparisons for all three methods with the filter on and off.
+### Compare ten seeds across all three methods
+
+After the 30 jobs finish, run the following command from the project root.
 
 ```bash
-bash analyze_runs.sh runs/parallel/project_staged/dim2
+bash analyze_runs.sh runs/parallel/project_v4_staged/dim2 --aggregate-only
 ```
 
-For just the aggregate reports and plots from saved CSVs, append `--skip-eval --skip-visualization`. The equivalent Python command is `python -m src.analyze_results --presets project_staged`. Use `--force-eval` on the shell script only when you intend to replace the saved evaluation CSVs.
+This reads `metrics.csv` and `final_evaluation.csv` for seed0 through seed9 in each of `cbf`, `cbf_fixed` and `cbf_adaptive`. It skips model loading and per-seed figures. Missing or unexpected seed folders and missing CSVs are reported before aggregation. Each seed contributes equally after averaging its evaluation categories. Checkpoint schedules and evaluation categories must match.
+
+Open [the results folder](results/parallel/) and select `project_v4_staged/dim2/filter_on/` for the main comparison or `filter_off/` for the secondary analysis.
+
+| File | Contents |
+|---|---|
+| `method_comparison.png` | Side-by-side final safe success and held-out learning AUC with standard deviations |
+| `method_averages.csv` | One row per method with seed count, means and standard deviations |
+| `learning_curve_averages.csv` | Reference and held-out safe success by training step and method |
+| `learning_curve_heldout.png` | Mean learning curves with one standard deviation shaded |
+| `findings.md`, `paired.csv` | Method averages and pairwise differences with paired 95% intervals |
+
+For per-seed evaluation and trajectory figures as well, omit `--aggregate-only`. The script reuses saved evaluation CSVs unless you pass `--force-eval`. The Python equivalent for aggregate analysis is `python -m src.analyze_results --presets project_v4_staged`. Preset names ending in `_staged` require ten seeds by default. For an intentional smaller check use a separate preset or pass `--expected-seeds N` to Python.
 
 ### Reproduce the included one-seed CPU check
 
@@ -40,7 +54,7 @@ The saved check uses a shorter budget and fewer evaluation episodes. This comman
 
 ```bash
 export SLURM_SUBMIT_DIR="$PWD" SLURM_CPUS_PER_TASK=1 SLURM_JOB_ID=local
-export DEVICE=cpu RUN_TAG=_staged_local TOTAL_STEPS=1048576
+export DEVICE=cpu STAGE_VARIANT=v1 RUN_TAG=_staged_local TOTAL_STEPS=1048576
 export EVAL_EVERY=16 EVAL_EPISODES=3 FINAL_EVAL_EPISODES=10
 for id in 0 1 2; do
   SLURM_ARRAY_TASK_ID=$id bash run_parallel_experiments.sbatch || break
@@ -58,21 +72,35 @@ All three use `--staged_pool`, the project reward preset, CBF filtering, policy 
 | 1 | `cbf_fixed` | Five stages of equal training duration, uniform within each tier |
 | 2 | `cbf_adaptive` | Five stages driven by training outcomes, CBF-weighted sampling within each tier |
 
-| Stage | Easy | Medium | Hard |
-|---|---:|---:|---:|
-| 0 | 100% | 0% | 0% |
-| 1 | 70% | 30% | 0% |
-| 2 | 40% | 45% | 15% |
-| 3 | 20% | 40% | 40% |
-| 4 | 15% | 30% | 55% |
+### Curriculum variants
 
-These are probabilities for new episodes. Long episodes can account for more PPO steps. Both stage schedules start with varied easy tasks. The fixed schedule isolates the benefit of ordering tasks. The adaptive comparison also changes the within-tier weights.
+The default job array uses V4. Set `STAGE_VARIANT=v2 sbatch run_parallel_experiments.sbatch` or use `v3` for ablations. Each array writes its own `project_vN_staged` folder. The earlier `project_staged` results remain separate. Keep the same paired seeds, reward settings, policy memory and PPO budget across experiments.
 
-### Adaptive rule
+| Variant | Adaptive promotion data | Initial easy / medium / hard | Softmax coefficient | History per bin |
+|---|---|---|---:|---:|
+| V1 (historical) | Recent training completions, mixed tiers | 100 / 0 / 0 | 1 | 64 |
+| V2 | Complete reviews by tier | 100 / 0 / 0 | 1 | 64 |
+| V3 | V2 plus early exploration | 70 / 20 / 10 | 1 | 64 |
+| V4 | V3 plus stronger CBF weighting and longer history | 70 / 20 / 10 | 3 | 128 |
+| V5 (opt-in) | V4 with two-review pooling and tier-specific timeout limits | 70 / 20 / 10 | 3 | 128 |
 
-At each update the controller checks for 64 fresh completed episodes started during the current stage visit. It reviews the latest 64 and clears the review buffer. Episodes started before a stage change still count toward exposure and per-bin safety estimates. Held-out evaluations never drive the sampler.
+| Stage | Fixed and adaptive V1–V2 (%) | Adaptive V3–V5 (%) | Tier reviewed for advancement |
+|---|---|---|---|
+| 0 | 100 / 0 / 0 | 70 / 20 / 10 | Easy |
+| 1 | 70 / 30 / 0 | 50 / 35 / 15 | Medium |
+| 2 | 40 / 45 / 15 | 30 / 45 / 25 | Hard |
+| 3 | 20 / 40 / 40 | 20 / 35 / 45 | Hard |
+| 4 | 15 / 30 / 55 | 15 / 30 / 55 | Hard for retention |
 
-Competence is 0.5 × safe success + 0.3 × goal rate + 0.2 × mean progress. Progress is one minus final distance divided by initial distance, clipped to [0, 1]. The following thresholds are experimental defaults.
+Probabilities apply to new episodes. Longer tasks can consume a larger fraction of PPO steps. V3 through V5 expose the policy to harder tasks early while keeping advancement tied to the current target tier.
+
+### Timeout-aware reviews (V2–V5)
+
+At the first PPO update boundary after each 100,000-step interval, all three methods evaluate the current deterministic policy on fresh, matched training-distribution layouts, with 32 episodes per tier. The CBF and previous executed velocity settings match training. These episodes are separate from PPO and held-out evaluations. The review waits for **every original episode** to succeed, collide or time out. Each slot contributes only its first terminal outcome. This prevents quick successes from hiding episodes still running at the 1,000-step limit. Only adaptive uses the results to change stages.
+
+Use `--stage_review_steps` and `--stage_probe_episodes` to change the interval and batch size. The standard budget includes 19 reviews, with up to 1,824,000 additional simulator steps per run including padding. The curves count PPO steps only. `probe_episode_steps` excludes padding and `probe_steps` includes it.
+
+Competence is 0.5 × safe success + 0.3 × goal rate + 0.2 × mean progress. Progress is one minus final distance divided by initial distance, clipped to [0, 1]. The following thresholds apply to V2 through V4. V5 changes how promotion is evaluated as described below.
 
 | Signal | Advance when all hold | Retreat when any holds |
 |---|---:|---:|
@@ -82,17 +110,32 @@ Competence is 0.5 × safe success + 0.3 × goal rate + 0.2 × mean progress. Pro
 | Raw-action CBF violation rate | ≤ 20% | > 35% |
 | Mean squared filter intervention | ≤ 0.05 | > 0.10 |
 
-Two consecutive qualifying reviews move the sampler one stage. An intermediate review resets the streak. The sampler can remain at any stage if the conditions do not hold.
+In V2 through V4, two consecutive qualifying reviews move the sampler one stage. An intermediate review resets the streak. Safe success below 40% or timeout above 40% on any earlier tier also counts toward retreat. The sampler can remain at any stage if the conditions do not hold.
 
 Within each tier, violation rate, violation magnitude and squared intervention are averaged over steps in each bin's recent episodes. Each metric is scaled by the largest sibling-bin value, then the three scaled metrics are averaged. Adaptive sampling mixes 80% softmax of this score with 20% uniform exploration within that tier. Until all three bins have at least five observations, they share the tier mass equally. Configurable options include `--stage_window`, `--stage_exploration` and `--softmax_beta`.
+
+### Calibrate progression with training probes
+
+The optional V5 controller pools two consecutive complete, equal-size reviews within the same stage. At 32 episodes per review that gives 64 observations of the target tier. The easy timeout limit stays at 20% (at most 12 of 64), while medium and hard use 25% (at most 16 of 64). Pooled competence must reach 0.75 and pooled safe success must reach 65%. Each review must still pass the original CBF violation and intervention thresholds. A failed safety check, severe regression, or stage change clears the window. The two-review rollback rule is unchanged. In V5 a positive stage streak counts eligible reviews in the window. A full window can still miss a performance cutoff.
+
+```bash
+STAGE_VARIANT=v5 sbatch run_parallel_experiments.sbatch
+# After the jobs finish
+python -m src.diagnostics.calibrate_stages runs/parallel/project_v5_staged/dim2
+bash analyze_runs.sh runs/parallel/project_v5_staged/dim2 --aggregate-only
+```
+
+The diagnostic only reads adaptive `curriculum.csv` files. It writes `progression.csv` and `v4_threshold_checks.csv` under `results/calibration/`, overridable with `--output`. The latter applies the original individual V4 limits to each review for comparison. Several checks may fail together. Calibrate with separate training seeds, then freeze the settings before evaluating generalization. Reaching stage 4 alone does not establish better learning.
 
 ## Read the results
 
 The primary comparison is adaptive versus uniform on **filter-on held-out safe success**. Use the fixed schedule to assess how much a predetermined progression achieves. Filter-off evaluation measures behavior without runtime corrections. The reference suite uses five named categories and three held-out categories. The continuous training generator shares parameters with the reference suite.
 
-- `runs/parallel/project_staged/dim2/<method>/seed<N>/` contains the model, training losses, per-update sampling data in `curriculum.csv`, periodic evaluations in `metrics.csv` and both final filter states in `final_evaluation.csv`.
-- `results/parallel/project_staged/dim2/filter_on/` and `filter_off/` contain `findings.md`, `paired.csv`, learning curves and `curriculum_behavior.png`. The latter compares requested probabilities with realized PPO step shares.
+- `runs/parallel/project_v4_staged/dim2/<method>/seed<N>/` contains the model, training losses, per-update sampling data in `curriculum.csv`, periodic evaluations in `metrics.csv` and both final filter states in `final_evaluation.csv`.
+- `results/parallel/project_v4_staged/dim2/filter_on/` and `filter_off/` contain `findings.md`, `paired.csv`, learning curves and `curriculum_behavior.png`. The latter compares requested probabilities with realized PPO step shares.
 - AUC is the step-weighted average safe success from the first to last checkpoint. Final safe success uses the separate final evaluation. Changes are challenger minus reference with paired 95% t intervals over seeds. A single seed has no confidence interval.
+
+The dimension-level `stage_reviews.csv` records one row per review. Compare `review_stage` (stage evaluated) and `stage` (stage after updating) for adaptive runs. Tier IDs 0, 1 and 2 mean easy, medium and hard. `stage_summary.csv` gives stage durations, promotions, rollbacks, probe cost and first checkpoint at or above 40% held-out safe success per seed. A blank crossing means the threshold was never reached. Uniform uses stage −1 throughout.
 
 The [included CPU check](results/parallel/project_staged_check/dim2/filter_on/findings.md) verifies the training and analysis pipeline. It is a single seed. Earlier `project_validation` and `project_memory_pool` results used different samplers and should be analyzed separately.
 

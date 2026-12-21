@@ -1,0 +1,4 @@
+method,seed,variant,promotions,rollbacks,last_stage,ppo_steps,probe_steps,probe_episode_steps,stage_0_steps,stage_1_steps,stage_2_steps,stage_3_steps,stage_4_steps,first_40pct_on,first_40pct_off
+cbf,seed0,4,0,0,-1,1998848,1824000,675185,0,0,0,0,0,655360,655360.0
+cbf_fixed,seed0,4,4,0,4,1998848,1824000,752615,401408,401408,401408,401408,393216,655360,
+cbf_adaptive,seed0,4,1,0,1,1998848,1824000,699898,1007616,991232,0,0,0,819200,
