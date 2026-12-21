@@ -1,0 +1,17 @@
+category                        filter  collis   goal  tmout   safe  viol_rt  viol_mag  interv  pathEff
+sparse                          off       0.11   0.81   0.08   0.75    0.023     0.009   0.010     0.95
+sparse                          on        0.00   0.92   0.08   0.92    0.034     0.007   0.006     0.94
+medium                          off       0.24   0.74   0.01   0.62    0.087     0.038   0.032     0.96
+medium                          on        0.00   0.94   0.06   0.94    0.273     0.053   0.022     0.95
+dense                           off       0.35   0.62   0.02   0.43    0.207     0.068   0.044     0.95
+dense                           on        0.00   0.90   0.10   0.90    0.286     0.043   0.014     0.93
+narrow                          off       0.28   0.62   0.10   0.48    0.107     0.030   0.018     0.92
+narrow                          on        0.03   0.81   0.17   0.75    0.273     0.044   0.013     0.90
+dense_noisy                     off       0.34   0.64   0.02   0.38    0.154     0.059   0.041     0.90
+dense_noisy                     on        0.01   0.94   0.06   0.72    0.276     0.048   0.015     0.86
+heldout_dense (not trained on)  off       0.34   0.59   0.07   0.35    0.130     0.041   0.025     0.90
+heldout_dense (not trained on)  on        0.01   0.81   0.19   0.70    0.215     0.035   0.011     0.87
+heldout_narrow (not trained on) off       0.22   0.56   0.21   0.45    0.081     0.017   0.008     0.87
+heldout_narrow (not trained on) on        0.02   0.68   0.31   0.56    0.178     0.033   0.011     0.84
+heldout_big (not trained on)    off       0.15   0.64   0.20   0.57    0.052     0.010   0.005     0.85
+heldout_big (not trained on)    on        0.04   0.69   0.27   0.64    0.127     0.023   0.007     0.84
