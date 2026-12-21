@@ -11,7 +11,22 @@
 \maketitle
 
 \begin{abstract}
-Can a robot learn to navigate unfamiliar obstacles more efficiently if the training environment responds to its safety violations? We compare uniform sampling, a fixed easy-to-hard schedule and an adaptive curriculum in a two-dimensional navigation simulator. All three methods use proximal policy optimization, a control barrier function (CBF) filter, and an imitation loss based on executed actions. The adaptive method uses completed evaluation episodes to change difficulty and raw-action safety statistics to select tasks within each difficulty tier. Across ten matched seeds, final held-out safe success with filtering averaged 63.07\% for uniform, 64.68\% for fixed and 61.73\% for adaptive sampling. All three paired 95\% intervals for final differences included zero. During training, the adaptive method exceeded fixed scheduling by 6.84 percentage points in normalized learning-curve area and trailed uniform sampling by 3.84 points. Uniform sampling devoted 42.3\% of training steps to hard tasks, compared with 23.6\% under adaptation. These results suggest that task sequencing affected learning efficiency more clearly than final generalization.
+Can a robot learn to navigate unfamiliar obstacles more efficiently if the
+training environment responds to its safety violations? We compare uniform
+sampling, a fixed easy-to-hard schedule and an adaptive curriculum in a
+two-dimensional navigation simulator. All three methods use proximal policy
+optimization, a control barrier function (CBF) filter, and an imitation loss
+based on executed actions. The adaptive method uses completed evaluation
+episodes to change difficulty and raw-action safety statistics to select tasks
+within each difficulty tier. Across ten matched seeds, final held-out safe
+success with filtering averaged 63.07\% for uniform, 64.68\% for fixed and
+61.73\% for adaptive sampling. All three paired 95\% intervals for final
+differences included zero. During training, the adaptive method exceeded fixed
+scheduling by 6.84 percentage points in normalized learning-curve area and
+trailed uniform sampling by 3.84 points. Uniform sampling devoted 42.3\% of
+training steps to hard tasks, compared with 23.6\% under adaptation. These
+results suggest that task sequencing affected learning efficiency more clearly
+than final generalization.
 \end{abstract}
 
 \section{Introduction}
