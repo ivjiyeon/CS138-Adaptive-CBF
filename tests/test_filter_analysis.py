@@ -10,23 +10,11 @@ from src.analyze_results import analyze_dimension, compare
 
 
 class FilterAnalysisTests(unittest.TestCase):
-    def test_v5_reference_requires_explicit_selection(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)/'study_staged'/'dim2'
-            (root/'cbf_adaptive_v5').mkdir(parents=True)
-            main = ['cbf', 'cbf_fixed', 'cbf_adaptive']
-            with patch('src.analyze_results.check_seeds'), patch('src.analyze_results.compare') as compare_runs, patch('src.analyze_results.make_all_plots'), patch('src.analyze_results.write_stage_diagnostics') as diagnostics:
-                for methods in (None, main + ['cbf_adaptive_v5']):
-                    analyze_dimension(root, Path(tmp), methods)
-                    for call in compare_runs.call_args_list[-2:]:
-                        self.assertEqual(call.args[2], methods or main)
-                    self.assertEqual(diagnostics.call_args.args[2], methods or main)
-
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.methods = ['cbf', 'cbf_learnability']
+        self.methods = ['cbf', 'cbf_adaptive']
         for i, method in enumerate(self.methods):
             folder = self.root/method/'seed0'
             folder.mkdir(parents=True)

@@ -17,7 +17,7 @@
 \raggedbottom
 \begin{document}
 \thispagestyle{plain}
-{\small\sffamily\bfseries\color{ink} CS 138 \quad / \quad REINFORCEMENT LEARNING \quad / \quad FINAL REPORT\par}
+{\small\sffamily\bfseries\color{ink} CS 138 \quad / \quad REINFORCEMENT LEARNING \quad / \quad DRAFT / ORIGINAL EVALUATION\par}
 \vspace{8pt}
 {\LARGE\bfseries Adaptive Curricula for Safety-Filtered Robot Navigation\par}
 {\large Jiyeon Byun \qquad Siddharth Anilkumar Bhurat\par}
@@ -31,13 +31,13 @@ A robot that stops in front of every obstacle can avoid collisions and still fai
 
 Our starting point is CBF-RL, which combines filtered training rollouts with reward feedback about the policy's proposed controls \citep{yang}. We test whether the same information can also guide the choice of training environments. One argument for this approach is that easy tasks let the robot learn goal-directed movement before it encounters narrow passages. An opposing possibility is that early encounters with obstacles provide the corrections that teach the robot to navigate around them.
 
-We compare three sampling strategies under a common training budget. Our primary outcome is the fraction of episodes that end at the goal without a clearance violation on held-out obstacle configurations. We also measure how quickly safe success develops, how often episodes time out, and how much training each level of difficulty actually receives. The adaptive controller evaluated here is version V5. The skill-based extension described in Section~\ref{sec:future} is a separate experiment.
+We compare three sampling strategies under a common training budget. Our primary outcome is the fraction of episodes that end at the goal without a clearance violation on held-out obstacle configurations. We also measure how quickly safe success develops, how often episodes time out, and how much training each level of difficulty actually receives.
 
 \newpage
 \section{Background and learning model}
 \textbf{Safety filtering.} A control barrier function represents a safe set through a condition such as $h(x)\geq 0$. Under suitable dynamics and regularity assumptions, constraints on the derivative of $h$ can keep trajectories in this set \citep{ames}. In CBF-RL, the policy can learn from the difference between its proposal and the filtered action \citep{yang}. Our simulator uses sampled noisy dynamics and a finite number of projection steps. We measure realized violations empirically and make no claim of guaranteed safety.
 
-\textbf{Curriculum learning.} Task construction, sequencing and transfer are distinct design decisions in reinforcement learning curricula \citep{narvekar}. We keep one policy across all tasks and vary how tasks are sampled. The fixed schedule tests predetermined progression. V5 changes both the stage schedule and the distribution within each tier. The comparison therefore estimates their combined effect.
+\textbf{Curriculum learning.} Task construction, sequencing and transfer are distinct design decisions in reinforcement learning curricula \citep{narvekar}. We keep one policy across all tasks and vary how tasks are sampled. The fixed schedule tests predetermined progression. The adaptive method changes both the stage schedule and the distribution within each tier. The comparison therefore estimates their combined effect.
 
 \subsection{Navigation and observations}
 The agent is a planar single integrator in a $10\times10$ square. For position $x_t$, executed velocity $u_t$ and task noise $\sigma$, the simulator updates
@@ -69,7 +69,7 @@ Each new episode draws $d\in[0,1]$ from one of nine equal-width bins. The reques
 \captionof{table}{Episode probabilities in percent, ordered easy / medium / hard. Uniform sampling assigns $1/9$ to every bin throughout training. The fixed schedule spends one fifth of training in each stage.}
 \label{tab:schedule}
 \begin{tabular}{cccc}
-\toprule Stage & Fixed & Adaptive V5 & V5 review tier\\\midrule
+\toprule Stage & Fixed & Adaptive & Review tier\\\midrule
 0 & 100 / 0 / 0 & 70 / 20 / 10 & Easy\\
 1 & 70 / 30 / 0 & 50 / 35 / 15 & Medium\\
 2 & 40 / 45 / 15 & 30 / 45 / 25 & Hard\\
@@ -78,13 +78,13 @@ Each new episode draws $d\in[0,1]$ from one of nine equal-width bins. The reques
 \end{tabular}
 \end{center}
 
-\textbf{Within-tier selection.} For each bin $i$, the last 128 completed training episodes provide three step-weighted means: the frequency of $m_t<0$, the magnitude $\max(0,-m_t)$ and the squared intervention $\lVert a_t-u_t^f\rVert^2$. We divide each measure by its largest sibling-bin value with a small denominator floor, then average the three normalized values to form $D_i$. Conditional on tier $k$, V5 samples
+\textbf{Within-tier selection.} For each bin $i$, the last 128 completed training episodes provide three step-weighted means: the frequency of $m_t<0$, the magnitude $\max(0,-m_t)$ and the squared intervention $\lVert a_t-u_t^f\rVert^2$. We divide each measure by its largest sibling-bin value with a small denominator floor, then average the three normalized values to form $D_i$. Conditional on tier $k$, the adaptive method samples
 \begin{equation}
  P(i\mid k)=0.8\,\frac{\exp(3D_i)}{\sum_{j\in k}\exp(3D_j)}+\frac{0.2}{3}.
 \end{equation}
-Until each sibling bin has five outcomes, V5 samples uniformly within the tier. All methods sample uniformly inside each selected bin.
+Until each sibling bin has five outcomes, the adaptive method samples uniformly within the tier. All methods sample uniformly inside each selected bin.
 
-\textbf{Stage decisions.} At the first update boundary after each 100,000-step interval, all methods run 32 deterministic-policy probes per tier on fresh training layouts. Each probe runs to termination or timeout. Counting the first outcome from every assigned slot prevents fast completions from displacing long failures. Only V5 uses these reviews to update the stage.
+\textbf{Stage decisions.} At the first update boundary after each 100,000-step interval, all methods run 32 deterministic-policy probes per tier on fresh training layouts. Each probe runs to termination or timeout. Counting the first outcome from every assigned slot prevents fast completions from displacing long failures. Only the adaptive method uses these reviews to update the stage.
 
 For the target tier we compute $C=0.5S+0.3G+0.2P$, where $S$ is safe success, $G$ is goal rate and $P$ is mean fractional progress toward the goal, clipped to $[0,1]$ per episode. Promotion requires two consecutive eligible reviews at the same stage. Across their 64 episodes, $C\geq0.75$, $S\geq0.65$ and timeouts are at most 20\% on easy or 25\% on medium and hard tasks. Each review must have raw violation frequency at most 20\% and mean squared intervention at most 0.05. Severe regressions trigger rollback as detailed in the appendix.
 
@@ -97,7 +97,7 @@ The reference suite comprises sparse, medium, dense, narrow and dense-noisy conf
 \textbf{Outcomes.} An episode is a safe success if the robot reaches the goal without collision and never enters the 0.3 clearance buffer at a sampled post-step state. A negative raw control margin alone does not constitute a clearance violation. We average categories equally within each seed, then average seeds equally. We integrate held-out checkpoint success by the trapezoidal rule and divide by the observed interval from step 163,840 to 1,998,848. This normalized area under the curve (AUC) measures learning efficiency.
 
 \begin{center}
-\captionof{table}{V5 study, in percent. Final columns show safe success. AUC uses checkpoint evaluations. Values are mean $\pm$ standard deviation across ten training seeds.}
+\captionof{table}{Original study, in percent. Final columns show safe success. AUC uses checkpoint evaluations. Values are mean $\pm$ standard deviation across ten training seeds.}
 \label{tab:results}
 \small
 \begin{tabular}{lrrrr}
@@ -106,31 +106,31 @@ The reference suite comprises sparse, medium, dense, narrow and dense-noisy conf
 Method & Reference & Held-out & Held-out AUC & Held-out\\\midrule
 Uniform & $82.79\pm2.66$ & $49.38\pm2.86$ & $38.25\pm4.48$ & $35.08\pm4.35$\\
 Fixed & $80.76\pm1.73$ & $48.82\pm2.85$ & $30.96\pm2.69$ & $31.15\pm1.58$\\
-Adaptive V5 & $83.97\pm1.81$ & $47.58\pm4.17$ & $34.32\pm4.32$ & $32.12\pm2.95$\\\bottomrule
+Adaptive & $83.97\pm1.81$ & $47.58\pm4.17$ & $34.32\pm4.32$ & $32.12\pm2.95$\\\bottomrule
 \end{tabular}
 \end{center}
 
 \begin{center}
-\includegraphics[width=.96\linewidth]{images/v5_learning.pdf}
+\includegraphics[width=.96\linewidth]{images/learning.pdf}
 \captionof{figure}{Held-out performance with filtering. Shading shows one standard deviation across seeds. Points at right show mean paired differences with 95\% Student $t$ intervals. Positive differences favor adaptive sampling.}
 \label{fig:learning}
 \end{center}
 
 \newpage
 \section{What changed during training?}
-\textbf{Final generalization.} With the filter enabled, V5 trailed uniform by 1.80 percentage points (paired 95\% interval $[-5.11,1.51]$) and fixed by 1.23 points ($[-4.52,2.05]$). Neither interval establishes a final advantage. The highest reference mean under V5 did not transfer to held-out layouts. Without filtering, V5 trailed uniform by 2.97 points ($[-5.35,-0.58]$). The lower unfiltered mean provides no support for improved internalization of the safety constraints.
+\textbf{Final generalization.} With the filter enabled, the adaptive method trailed uniform by 1.80 percentage points (paired 95\% interval $[-5.11,1.51]$) and fixed by 1.23 points ($[-4.52,2.05]$). Neither interval establishes a final advantage. The highest reference mean under adaptive sampling did not transfer to held-out layouts. Without filtering, the adaptive method trailed uniform by 2.97 points ($[-5.35,-0.58]$). The lower unfiltered mean provides no support for improved internalization of the safety constraints.
 
-\textbf{Learning speed.} The schedules differed more clearly during learning. V5 gained 3.36 AUC points over fixed ($[0.76,5.95]$) and lost 3.93 to uniform ($[-6.63,-1.22]$). Figure~\ref{fig:learning} separates the checkpoint comparison from the larger final evaluation. A final score alone would miss the cost of delaying exposure to complex layouts.
+\textbf{Learning speed.} The schedules differed more clearly during learning. The adaptive method gained 3.36 AUC points over fixed ($[0.76,5.95]$) and lost 3.93 to uniform ($[-6.63,-1.22]$). Figure~\ref{fig:learning} separates the checkpoint comparison from the larger final evaluation. A final score alone would miss the cost of delaying exposure to complex layouts.
 
 \begin{center}
-\includegraphics[width=.98\linewidth]{images/v5_exposure.pdf}
-\captionof{figure}{Left, the ten V5 stage histories (orange) and fixed schedule (dashed green). Right, actual proportions of PPO steps, averaged across seeds. The episode sampler is uniform in the first row, but hard episodes consume 42.1\% of its transitions.}
+\includegraphics[width=.98\linewidth]{images/exposure.pdf}
+\captionof{figure}{Left, the ten adaptive stage histories (orange) and fixed schedule (dashed green). Right, actual proportions of PPO steps, averaged across seeds. The episode sampler is uniform in the first row, but hard episodes consume 42.1\% of its transitions.}
 \label{fig:exposure}
 \end{center}
 
-\textbf{Stage occupancy.} V5 spent an average of 805,274 PPO steps in stage 0. One run ended in stage 1, six in stage 2 and three in stage 3. Two runs rolled back once. No run reached stage 4. The most difficult tier accounted for 23.3\% of V5 training steps, close to fixed scheduling's 24.6\% and well below uniform's 42.1\%. Long episodes can account for a large share of a rollout even when selected infrequently. This makes the distinction between episode probabilities and transition counts central to interpreting the comparison.
+\textbf{Stage occupancy.} The adaptive method spent an average of 805,274 PPO steps in stage 0. One run ended in stage 1, six in stage 2 and three in stage 3. Two runs rolled back once. No run reached stage 4. The most difficult tier accounted for 23.3\% of adaptive training steps, close to fixed scheduling's 24.6\% and well below uniform's 42.1\%. Long episodes can account for a large share of a rollout even when selected infrequently. This makes the distinction between episode probabilities and transition counts central to interpreting the comparison.
 
-\textbf{Failure modes.} With filtering, held-out timeout rates were 41.65\% for uniform, 40.72\% for fixed and 43.20\% for V5. Corresponding collision rates were 1.97\%, 2.83\% and 2.20\%. In the large-obstacle category alone, V5 timed out in 59.70\% of episodes. These outcomes motivate inspecting detours and stalls. A timeout by itself cannot distinguish a stalled policy from a long route or an infeasible layout.
+\textbf{Failure modes.} With filtering, held-out timeout rates were 41.65\% for uniform, 40.72\% for fixed and 43.20\% for the adaptive method. Corresponding collision rates were 1.97\%, 2.83\% and 2.20\%. In the large-obstacle category alone, the adaptive method timed out in 59.70\% of episodes. These outcomes motivate inspecting detours and stalls. A timeout by itself cannot distinguish a stalled policy from a long route or an infeasible layout.
 
 \newpage
 \section{Discussion and future work}\label{sec:future}
@@ -138,10 +138,10 @@ Uniform sampling was the strongest baseline for learning efficiency. One possibl
 
 The estimates describe this simulator and the fixed evaluation layouts. Paired intervals use ten seed differences and nine degrees of freedom. They do not capture uncertainty over alternative test suites. We treat secondary comparisons as exploratory and have not adjusted for multiple comparisons. The development process also used earlier runs of the same environment. New layout banks and training seeds would provide a stronger independent test.
 
-\textbf{Skill-based follow-up.} V6 separates eight navigation skills across three difficulty levels. Its adaptive sampler uses balanced probes to identify weak skills and prioritize prerequisites when a task remains too difficult. V6 also checks for feasible routes during training and evaluation. The new comparison requires a fresh V5 reference under the same evaluation rule. All performance estimates reported here use the original V5 protocol.
+\textbf{Layout feasibility.} The original random training layouts passed a one-bend route check. Evaluation did not require a certified path. Consequently, a timeout could reflect either a navigation failure or a blocked layout. A planned replication applies the same geometric check across all evaluation arms, with a multi-turn search when the one-bend test fails. Its scores should be reported separately.
 
 \section{Conclusion}
-Across ten matched seeds, adaptive sequencing helped the robot learn faster than a fixed curriculum, while uniform sampling achieved the largest learning-curve area. V5 did not improve final safe success on unseen configurations. The exposure logs suggest a concrete next question: can a controller preserve early practice on difficult layouts while responding to persistent safety errors?
+Across ten matched seeds, adaptive sequencing helped the robot learn faster than a fixed curriculum, while uniform sampling achieved the largest learning-curve area. The adaptive method did not improve final safe success on unseen configurations. The exposure logs suggest a concrete next question: can a controller preserve early practice on difficult layouts while responding to persistent safety errors?
 
 \begingroup
 \small
@@ -152,31 +152,29 @@ Across ten matched seeds, adaptive sequencing helped the robot learn faster than
 \newpage
 \appendix
 \section{Reproduction details}
-\begin{center}
-\captionof{table}{Curriculum revisions. Each row describes the main change from the preceding design. Only V5 supplies the reported performance estimates.}
-\begin{tabular}{@{}lll@{}}
-\toprule
-Version & Pools & Main design choice\\
-\midrule
-V1 & 3 & Review the latest completed training episodes.\\
-V2 & 3 & Evaluate complete, independent episodes by tier.\\
-V3 & 3 & Begin with a 70/20/10 mixture across difficulty tiers.\\
-V4 & 3 & Increase sampling sensitivity and retain longer histories.\\
-V5 & 3 & Pool two reviews and adjust timeout limits by tier.\\
-V6 & $8\times3$ & Select skills within each tier using probe outcomes.\\
-\bottomrule
-\end{tabular}
-\end{center}
-
 \subsection*{Controller and optimization}
 Two consecutive failed reviews move the adaptive controller back one stage, bounded below by stage zero. A review fails if target competence falls below 0.50, safe success falls below 0.40, timeouts exceed 0.40, raw violation frequency exceeds 0.35, or mean squared intervention exceeds 0.10. Earlier tiers also trigger failure if safe success falls below 0.40 or timeouts exceed 0.40. A missed promotion alone does not imply a failed review.
 
 The actor and critic each have two 32-unit hidden layers with ReLU activations. PPO uses Adam with an annealed initial learning rate of $3\times10^{-4}$, discount 0.99, GAE parameter 0.95, clipping parameter 0.2 and entropy weight 0.005. Each update uses minibatches of 1,024 samples for up to ten epochs with a target KL divergence of 0.03.
 
-\subsection*{V6 experimental design}
-The source pool crosses three levels with eight skills. Random tasks vary sparse clutter, density, obstacle size or noise. Structured tasks use gates, detours, alternating barriers and traps. Uniform sampling assigns each cell probability $1/24$. Fixed and adaptive sampling share the five V5 adaptive mixtures in Table~1. Fixed sampling assigns equal probability to each skill within a tier and advances at equal time intervals.
 
-Each review includes four episodes per cell. Over the latest two reviews, the adaptive sampler scores each cell using $0.5(1-C)+0.25T+0.25R$, where $T$ is timeout rate and $R$ averages normalized violation frequency, violation magnitude and squared intervention. When $C<0.35$ or $T>0.65$, 60\% of the score moves to the same skill one tier easier if available. The controller processes harder tiers first and applies softmax within each tier with 20\% uniform exploration.
-
-A geometric check accepts layouts with a clearance-safe path. If the original one-bend test fails, a grid search checks multi-turn paths using segment-to-disc distances. This can exclude feasible layouts and does not guarantee success under noisy dynamics. The new experiment uses this check for V6 training and all four evaluation arms, including a fresh V5 reference. Its results should be analyzed separately from the historical V5 estimates.
+\subsection*{Evaluation suites}
+Each category uses common layout seeds across methods. The three held-out configurations increase obstacle count or size beyond the training range. Noise denotes the standard deviation of the velocity disturbance.
+\begin{center}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Category & Obstacles & Radius range & Noise\\
+\midrule
+Sparse & 2 & 0.4--0.8 & 0.00\\
+Medium & 5 & 0.4--0.9 & 0.00\\
+Dense & 9 & 0.4--1.0 & 0.00\\
+Narrow & 7 & 0.8--1.4 & 0.10\\
+Dense noisy & 9 & 0.4--1.0 & 0.30\\
+\midrule
+Held-out dense & 12 & 0.5--1.2 & 0.20\\
+Held-out narrow & 10 & 1.0--1.6 & 0.20\\
+Held-out large & 8 & 1.4--2.0 & 0.10\\
+\bottomrule
+\end{tabular}
+\end{center}
 \end{document}

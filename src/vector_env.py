@@ -26,7 +26,7 @@ class VectorizedCBFNavEnv:
     """N independent CBFNavEnv instances stepped together with array operations."""
 
     def __init__(self, config=None, num_envs=64, categories=None, max_obstacles=None,
-                 category_sampler=None, seed=0, family_sampler=None, structured_fraction=0.):
+                 category_sampler=None, seed=0, structured_fraction=0.):
         """Build the parallel environment and reset every sub-environment.
 
         Args:
@@ -79,7 +79,6 @@ class VectorizedCBFNavEnv:
         self.observations = np.zeros((num_envs, self.observation_dim), dtype=np.float32)
         self.previous_controls = np.zeros_like(self.positions)
         self.structured_fraction = structured_fraction
-        self.family_sampler = family_sampler
         self.families = ["random"] * num_envs
         self.reset_all()
 
@@ -119,43 +118,21 @@ class VectorizedCBFNavEnv:
         """
         for env_index in np.asarray(env_indices, dtype=int):
             category, label = self.category_sampler(int(env_index))
-            requested = None
-            skill = category.skill_tier >= 0
-            if skill:
-                from src.curricula.skills import RANDOM_SKILLS
-                structured = category.name not in RANDOM_SKILLS
-            elif self.family_sampler:
-                requested = self.family_sampler(label, self.config.obstacle_count(category), self.random_generator)
-                structured = requested != "random"
-            else:
-                structured = self.structured_fraction and self.random_generator.random() < self.structured_fraction
+            structured = self.structured_fraction and self.random_generator.random() < self.structured_fraction
             if structured:
                 from src.layouts import structured_layout
-                if skill:
-                    from src.curricula.skills import skill_layout
-                    from src.layouts import feasible_route
-                    for _ in range(100):
-                        family, route, centers, radii = skill_layout(self.random_generator, self.config, category)
-                        if feasible_route(route[0], route[-1], centers, radii, self.config):
-                            break
-                    else:
-                        raise RuntimeError(f"No certified {category.name} layout")
-                else:
-                    family, route, centers, radii = structured_layout(self.random_generator, self.config, category, requested)
+                family, route, centers, radii = structured_layout(self.random_generator, self.config, category)
                 self.load_layout(env_index, route[0], route[-1], centers, radii, category.noise_std)
                 self.families[env_index] = family
             else:
-                self.families[env_index] = category.name if skill else "random"
+                self.families[env_index] = "random"
                 for attempt in range(100):
                     self._sample_layout(int(env_index), category)
-                    if not skill and not self.structured_fraction:
+                    if not self.structured_fraction:
                         break
-                    from src.layouts import has_clear_route, feasible_route
+                    from src.layouts import has_clear_route
                     valid = self.obstacle_valid[env_index]
-                    check = feasible_route if skill else has_clear_route
-                    if skill and valid.sum() != self.config.obstacle_count(category):
-                        continue
-                    if check(self.positions[env_index], self.goal_positions[env_index],
+                    if has_clear_route(self.positions[env_index], self.goal_positions[env_index],
                                        self.obstacle_centers[env_index, valid],
                                        self.obstacle_radii[env_index, valid], self.config):
                         break

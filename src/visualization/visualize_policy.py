@@ -29,7 +29,7 @@ from src.visualization.visualize_env import (describe_outcome, draw_environment,
 
 
 def load_trained_policy(checkpoint_path):
-    """Rebuild the environment and agent that were saved by train.py.
+    """Rebuild the environment and agent that were saved by train_parallel.py.
 
     Args:
         checkpoint_path: str. Path to model.pt (it stores the EnvConfig used for training).
@@ -203,7 +203,7 @@ def main():
         None. Prints the path of every saved figure.
     """
     parser = argparse.ArgumentParser(description="Visualize a trained CBF-RL policy")
-    parser.add_argument("--checkpoint", required=True, help="path to model.pt saved by train.py")
+    parser.add_argument("--checkpoint", required=True, help="path to model.pt saved by train_parallel.py")
     parser.add_argument("--categories", nargs="+", default=["dense", "dense_noisy", "heldout_dense"],
                         help="category names or indices (one trajectory row each)")
     parser.add_argument("--seed", type=int, default=0, help="layout seed")

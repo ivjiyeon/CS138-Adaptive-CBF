@@ -11,10 +11,10 @@ echo "== unit tests =="
 "${PYTHON}" -m unittest discover tests
 for CURRICULUM in uniform fixed adaptive; do
   echo "== train_parallel.py --curriculum ${CURRICULUM} (tiny run) =="
-  "${PYTHON}" -m src.train_parallel --staged_pool --safety cbf --curriculum "${CURRICULUM}" --reward_preset project --policy_memory --structured_fraction 0.5 \
-      --num_envs 32 --rollout_horizon 16 --total_steps 20480 --eval_every 20 --eval_episodes 2 \
-      --out "${OUT}/${CURRICULUM}"
+  "${PYTHON}" -m src.train_parallel --curriculum "${CURRICULUM}" --stage_review_steps 8192 --stage_probe_episodes 3 \
+      --num_envs 32 --rollout_horizon 16 --total_steps 20480 --eval_every 20 --eval_episodes 1 \
+      --out "${OUT}/dim2/${CURRICULUM}/seed0"
 done
 echo "== evaluate.py on the last model =="
-"${PYTHON}" -m src.evaluate --checkpoint "${OUT}/adaptive/model.pt" --episodes 5 --skip_figures | tail -n 12
+"${PYTHON}" -m src.evaluate --checkpoint "${OUT}/dim2/adaptive/seed0/model.pt" --episodes 2 --skip_figures | tail -n 12
 echo "Smoke test passed (outputs in ${OUT})."

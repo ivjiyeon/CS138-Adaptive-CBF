@@ -7,10 +7,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import t
 
-from src.curricula.skills import SKILLS
-from src.curricula.staged import TIERS
-from src.paths import results_directory_for
-from src.plotting import DEFAULT_GRAPH_METHODS, make_all_plots, method_label, method_color
+from src.plotting import make_all_plots, method_label, method_color
 from matplotlib import pyplot as plt
 
 
@@ -218,7 +215,7 @@ def compare(root, output, methods, state="on"):
 
 def write_stage_diagnostics(directory, output, methods):
     """Use each complete review once. A stage in curriculum.csv starts at its logged step."""
-    summaries, reviews, skills = [], [], []
+    summaries, reviews = [], []
     for method in methods:
         for path in sorted((directory/method).glob('seed*/curriculum.csv')):
             history = pd.read_csv(path)
@@ -232,7 +229,7 @@ def write_stage_diagnostics(directory, output, methods):
                 raise ValueError(f"Invalid stage schedule in {path}")
             stages = history.stage.to_numpy()
             changes = np.diff(stages)
-            row = dict(method=method, seed=seed, variant=int(history.variant_id.iloc[-1]),
+            row = dict(method=method, seed=seed,
                        promotions=int((changes>0).sum()), rollbacks=int((changes<0).sum()),
                        last_stage=stages[-1], ppo_steps=end,
                        probe_steps=history.probe_steps.iloc[-1],
@@ -249,24 +246,6 @@ def write_stage_diagnostics(directory, output, methods):
             events.insert(0, 'seed', seed)
             events.insert(0, 'method', method)
             reviews.append(events)
-            if "prob_skill_sparse" in history and not events.empty:
-                for t, tier in enumerate(TIERS):
-                    for j, skill in enumerate(SKILLS):
-                        cell = f"{tier}_{skill}"
-                        steps = metrics[f"steps_difficulty_bin{t*len(SKILLS)+j}"].iloc[-1]
-                        skills.append(dict(method=method, seed=seed, tier=tier, skill=skill,
-                            last_safe_success=events[f"probe_{cell}_safe_success"].iloc[-1],
-                            last_timeout=events[f"probe_{cell}_timeout"].iloc[-1],
-                            last_violation=events[f"probe_{cell}_violation_rate"].iloc[-1],
-                            last_probability=history[f"prob_{cell}"].iloc[-1],
-                            step_share=steps/end))
-    if skills:
-        frame = pd.DataFrame(skills)
-        frame.to_csv(output/'skill_per_seed.csv', index=False)
-        grouped = frame.groupby(['method', 'tier', 'skill'], sort=False)
-        means = grouped.mean(numeric_only=True)
-        means.insert(0, 'seeds', grouped.size())
-        means.to_csv(output/'skill_averages.csv')
     if summaries:
         pd.DataFrame(summaries).to_csv(output/'stage_summary.csv', index=False)
         pd.concat(reviews, ignore_index=True).to_csv(output/'stage_reviews.csv', index=False)
@@ -277,46 +256,23 @@ def analyze_dimension(directory, output, methods=None, filter_state="both", expe
     if not directory.name.startswith("dim") or not directory.name[3:].isdigit():
         raise ValueError(f"Expected a dim<N> directory, got {directory}")
     space_dim = int(directory.name[3:])
-    staged = (any(directory.glob("*/seed*/curriculum.csv")) or
-              all((directory/m).is_dir() for m in STAGED_METHODS) or directory.parent.name.endswith("_staged"))
-    if expected_seeds is None and directory.parent.name.endswith("_staged"):
-        expected_seeds = 10
+    selected = methods or list(STAGED_METHODS)
     for state in (("on", "off") if filter_state == "both" else (filter_state,)):
-        selected = methods or (list(STAGED_METHODS) if staged else list(DEFAULT_GRAPH_METHODS))
-        if not methods and not staged and state == "off" and (directory/"cbf_progress").is_dir():
-            selected.append("cbf_progress")
         if expected_seeds is not None:
             check_seeds(directory, selected, expected_seeds)
         destination = output/f"filter_{state}"
         compare(directory, destination, selected, state)
         make_all_plots(str(directory.parent), space_dim, str(destination), method_names=selected,
-                       filter_state=state, write_report=False)
-    if staged:
-        write_stage_diagnostics(directory, output, selected)
+                       filter_state=state)
+    write_stage_diagnostics(directory, output, selected)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--project_root', type=Path, default=Path('.'))
-    parser.add_argument('--output_dir', type=Path)
-    source = parser.add_mutually_exclusive_group()
-    source.add_argument('--presets', nargs='+')
-    source.add_argument('--dimension_dir', type=Path, help="Analyze a single dim<N> folder")
-    parser.add_argument('--methods', nargs='+')
-    parser.add_argument('--expected-seeds', type=int, help='Require seed0 through seedN-1 for every method')
+    parser.add_argument('--dimension_dir', type=Path, default=Path('runs/dim2'))
+    parser.add_argument('--output_dir', type=Path, default=Path('runs/results'))
+    parser.add_argument('--expected-seeds', type=int, default=10)
     parser.add_argument('--filter', choices=['on','off','both'], default='both')
-    parser.add_argument('--space_dim', type=int, default=2)
     args = parser.parse_args()
-    if args.dimension_dir:
-        output = args.output_dir or Path(results_directory_for(str(args.dimension_dir)))
-        analyze_dimension(args.dimension_dir, output, args.methods, args.filter, args.expected_seeds)
-        raise SystemExit(0)
-    if not args.presets:
-        available = args.project_root/'runs'/'parallel'
-        args.presets = [next((name for name in ('project_v6_staged','project_v5_staged','project_v4_staged','project_staged','project_staged_check','project_progress','project_validation','project_memory_pool')
-                              if (available/name/f'dim{args.space_dim}').is_dir()), 'project_staged')]
-    for preset in args.presets:
-        source = args.project_root/'runs'/'parallel'/preset
-        dim = f'dim{args.space_dim}'
-        output = (args.output_dir or args.project_root/'results'/'parallel')/preset/dim
-        analyze_dimension(source/dim, output, args.methods, args.filter, args.expected_seeds)
+    analyze_dimension(args.dimension_dir, args.output_dir, filter_state=args.filter,
+                      expected_seeds=args.expected_seeds)

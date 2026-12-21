@@ -1,5 +1,4 @@
 import unittest
-from types import SimpleNamespace
 
 import numpy as np
 
@@ -12,7 +11,7 @@ ANCHORS = DifficultyAnchors(Category("easy", 2, (.4, .8), 0.), Category("hard", 
 
 
 def model(mode="adaptive"):
-    return StagedCurriculum(ANCHORS, mode, 41, window=10, variant="v1")
+    return StagedCurriculum(ANCHORS, mode, 41, window=10)
 
 
 def record(sampler, index=0, **signals):
@@ -20,12 +19,6 @@ def record(sampler, index=0, **signals):
                goal_progress=1., timeout=False, violation_rate=0., violation_magnitude=0.,
                intervention_magnitude=0., steps=5)
     sampler.record({**row, **signals})
-
-
-def review(sampler, **signals):
-    for _ in range(10):
-        record(sampler, **signals)
-    sampler.update(.5)
 
 
 class StagedTests(unittest.TestCase):
@@ -36,60 +29,6 @@ class StagedTests(unittest.TestCase):
             uniform.update(stage/5)
             np.testing.assert_allclose(fixed.probs, np.repeat(mix/3, 3))
             np.testing.assert_allclose(uniform.probs, 1/9)
-
-    def test_initial_and_stale_episodes(self):
-        adaptive, fixed = model(), model('fixed')
-        for _ in range(100):
-            category, label = adaptive.sample()
-            self.assertEqual((category,label),fixed.sample())
-            self.assertLess(label[0],3)
-        review(adaptive)
-        adaptive.update(.99)
-        self.assertEqual(adaptive.stage,0)
-        review(adaptive)
-        self.assertEqual(adaptive.stage,1)
-        for _ in range(20):
-            record(adaptive, label=label)
-        self.assertEqual(len(adaptive.pending),0)
-
-    def test_promotion_and_rollback(self):
-        adaptive = model()
-        for expected in range(1,5):
-            review(adaptive)
-            review(adaptive)
-            self.assertEqual(adaptive.stage, expected)
-            np.testing.assert_allclose(adaptive.probs.reshape(3,3).sum(1), STAGES[expected])
-        for _ in range(2):
-            review(adaptive,timeout=True,safe_success=False,reached_goal=False)
-        self.assertEqual(adaptive.stage,3)
-
-    def test_timeout_and_safety_gates(self):
-        for signal in ('violation_rate','intervention_magnitude'):
-            adaptive = model()
-            for _ in range(2):
-                review(adaptive, **{signal:.30})
-            self.assertEqual(adaptive.stage,0)
-        adaptive = model()
-        for _ in range(2):
-            for i in range(10):
-                record(adaptive, timeout=i<3, reached_goal=i>=3, safe_success=i>=3)
-            adaptive.update(.7)
-        self.assertGreater(adaptive.competence,.75)
-        self.assertEqual(adaptive.stage,0)
-
-    def test_softmax_keeps_tier_mass_and_exploration(self):
-        adaptive = model()
-        for i in range(3):
-            for _ in range(5):
-                record(adaptive,i,violation_magnitude=float(i))
-        adaptive.update(.9)
-        self.assertGreater(adaptive.probs[2],adaptive.probs[0])
-        self.assertGreaterEqual(adaptive.probs[0],.2/3)
-        np.testing.assert_allclose(adaptive.probs[3:],0.)
-        env = SimpleNamespace(episode_labels=[(0,0)],step_counts=[7])
-        row = adaptive.log(env)
-        self.assertEqual(sum(v for k,v in row.items() if k.startswith('steps_')),82)
-
 
 def batch(failed_tier=None, failures=0, per_tier=10, tiers=3):
     outcomes = []
@@ -137,19 +76,6 @@ class CompleteReviewTests(unittest.TestCase):
             m.review_batch(batch(0,7),10,30000)
         self.assertEqual(m.stage,0)
 
-    def test_independent_variants(self):
-        v2,v3,v4 = [StagedCurriculum(ANCHORS,'adaptive',0,variant=v) for v in ('v2','v3','v4')]
-        np.testing.assert_allclose(v2.probs[3:],0)
-        np.testing.assert_allclose(v3.probs.reshape(3,3).sum(1),[.7,.2,.1])
-        np.testing.assert_allclose(v4.probs,v3.probs)
-        self.assertEqual((v4.beta,v4.history[0].maxlen),(3.,128))
-        for m in [v3,v4]:
-            for i in range(3):
-                for _ in range(5):
-                    record(m,i,violation_magnitude=i)
-            m.update(.5)
-        self.assertGreater(v4.probs[2],v3.probs[2])
-
     def test_real_timeout_and_policy_memory(self):
         from src.config import EnvConfig
         from src.curricula.stage_probes import evaluate_stage
@@ -172,7 +98,7 @@ class CompleteReviewTests(unittest.TestCase):
 
 class CalibratedReviewTests(unittest.TestCase):
     def setUp(self):
-        self.model = StagedCurriculum(ANCHORS, 'adaptive', 7, variant='v5')
+        self.model = StagedCurriculum(ANCHORS, 'adaptive', 7)
 
     def review(self, timeouts=0, **changes):
         tier = min(2, self.model.stage)
@@ -209,82 +135,6 @@ class CalibratedReviewTests(unittest.TestCase):
         self.review(14)
         self.review(14)
         self.assertEqual(self.model.stage,0)
-
-    def test_equal_sampling_before_first_decision(self):
-        v4 = StagedCurriculum(ANCHORS,'adaptive',7,variant='v4')
-        for _ in range(20):
-            self.assertEqual(self.model.sample(),v4.sample())
-
-
-class V6Tests(unittest.TestCase):
-    def test_matched_pool_and_promotion(self):
-        from src.curricula.staged import EXPLORATORY_STAGES
-        uniform, fixed, adaptive = [
-            StagedCurriculum(ANCHORS, mode, 41, variant='v6')
-            for mode in ('uniform', 'fixed', 'adaptive')
-        ]
-        np.testing.assert_allclose(uniform.probs, np.full(24, 1/24))
-        for stage, mix in enumerate(EXPLORATORY_STAGES):
-            fixed.update(stage / 5)
-            np.testing.assert_allclose(fixed.probs, np.repeat(mix / 8, 8))
-            self.assertEqual(adaptive.stage, stage)
-            np.testing.assert_allclose(adaptive.probs.reshape(3, 8).sum(1), mix)
-            for _ in range(2):
-                adaptive.review_batch(batch(per_tier=16), 16, 48000)
-                adaptive.update(stage / 5)
-        for _ in range(2):
-            adaptive.review_batch(batch(2, 16, 16), 16, 48000)
-        self.assertEqual(adaptive.stage, 3)
-
-    def test_weakness_and_prerequisite(self):
-        m = StagedCurriculum(ANCHORS, 'adaptive', 42, variant='v6')
-        # One moderate weakness on easy, one severe timeout cluster on hard.
-        rows = batch(0, 1, 16)
-        for row in rows[36:38]:
-            row.update(safe_success=False, reached_goal=False, timeout=True, goal_progress=0.)
-        m.review_batch(rows, 16, 48000)
-        m.update(.1)
-        prob = m.probs.reshape(3, 8)
-        self.assertGreater(prob[0, 0], prob[0, 1])
-        self.assertGreater(prob[1, 2], prob[1, 1])
-        self.assertTrue(np.all(prob > 0))
-        self.assertAlmostEqual(prob.sum(), 1.)
-
-    def test_probe_coverage(self):
-        from src.config import EnvConfig
-        from src.curricula.stage_probes import evaluate_stage
-
-        class Stationary:
-            def select_actions(self, observations, deterministic):
-                return np.zeros((len(observations), 2)), None, None
-
-        sampler = StagedCurriculum(ANCHORS, 'adaptive', 42, variant='v6')
-        config = EnvConfig(policy_memory=True, max_episode_steps=5)
-        evaluate_stage(sampler, config, Stationary(), 8, 42, .5)
-        np.testing.assert_allclose(sampler.skill_metrics[:, :, 3], np.ones((3, 8)))
-        self.assertEqual(sampler.probe_episode_steps, 120)
-
-    def test_layout_certification(self):
-        from src.config import EnvConfig
-        from src.curricula.skills import skill_task
-        from src.layouts import feasible_route, has_clear_route
-        from src.vector_env import VectorizedCBFNavEnv
-        cfg = EnvConfig(certify_eval_routes=True)
-        tasks = [skill_task(i) for i in range(24)]
-        env = VectorizedCBFNavEnv(cfg, num_envs=24, categories=tasks, seed=17,
-                                  category_sampler=lambda i: (tasks[i], i))
-        for i, task in enumerate(tasks):
-            valid = env.obstacle_valid[i]
-            self.assertEqual(env.families[i], task.name)
-            self.assertEqual(valid.sum(), task.num_obstacles)
-            args = (env.positions[i], env.goal_positions[i], env.obstacle_centers[i, valid],
-                    env.obstacle_radii[i, valid], cfg)
-            self.assertTrue(feasible_route(*args))
-            if i == 21:
-                self.assertFalse(has_clear_route(*args))
-        centers = np.array([[0., y] for y in range(-5, 6)])
-        self.assertFalse(feasible_route(np.array([-4., 0.]), np.array([4., 0.]),
-                                        centers, np.ones(11), cfg))
 
     def test_certified_eval_seed_repeatability(self):
         from src.config import EnvConfig, HELD_OUT_CATEGORIES

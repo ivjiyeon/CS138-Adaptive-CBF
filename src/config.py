@@ -21,7 +21,6 @@ class Category:
     num_obstacles: int
     radius_range: tuple
     noise_std: float
-    skill_tier: int = -1
 
 
 # Ordered roughly easy -> hard (the 'fixed' curriculum relies on this order).

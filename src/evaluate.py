@@ -1,4 +1,4 @@
-"""Evaluation: per-category safety and task metrics for a policy (used by train.py and as a CLI).
+"""Evaluation: per-category safety and task metrics for a policy (used by train_parallel.py and as a CLI).
 
     python -m src.evaluate --checkpoint runs/experiments/dim2/cbf_adaptive/seed0/model.pt --episodes 50 \\
                        --output_csv runs/experiments/dim2/cbf_adaptive/seed0/final_evaluation.csv
@@ -137,7 +137,7 @@ def trained_category_names(checkpoint):
     """Names of the categories a saved policy was trained on.
 
     Args:
-        checkpoint: dict loaded with torch.load from a model.pt written by train.py.
+        checkpoint: dict loaded with torch.load from a model.pt written by train_parallel.py.
 
     Returns:
         list[str]. Names stored in the checkpoint metadata ("train_categories"); for older
@@ -222,7 +222,7 @@ def main():
         None.
     """
     parser = argparse.ArgumentParser()
-    parser.add_argument("--checkpoint", required=True, help="path to model.pt saved by train.py")
+    parser.add_argument("--checkpoint", required=True, help="path to model.pt saved by train_parallel.py")
     parser.add_argument("--episodes", type=int, default=200,
                         help="episodes per category and filter setting (200 gives a 95%% interval of about +-0.07 at p=0.5)")
     parser.add_argument("--output_csv", default=None, help="optional path to save the table as CSV")

@@ -1,4 +1,4 @@
-"""Rebuild the V5 paper figures and cross-check the reported means from raw logs."""
+"""Rebuild the paper figures and cross-check the reported means from raw logs."""
 from pathlib import Path
 
 import matplotlib
@@ -9,9 +9,9 @@ import pandas as pd
 from scipy.stats import t
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent / "runs/parallel/project_v5_staged/dim2"
+ROOT = HERE.parent / "runs/dim2"
 METHODS = ["cbf", "cbf_fixed", "cbf_adaptive"]
-NAMES = ["Uniform", "Fixed", "Adaptive V5"]
+NAMES = ["Uniform", "Fixed", "Adaptive"]
 COLORS = ["#16538a", "#278068", "#bb4925"]
 plt.rcParams.update({"font.size": 9, "axes.spines.top": False, "axes.spines.right": False,
                      "pdf.fonttype": 42, "axes.titlelocation":"left", "axes.titleweight":"bold"})
@@ -27,7 +27,7 @@ def load():
             if steps is None:
                 steps = metrics.step.values
             assert np.array_equal(steps, metrics.step) and metrics.filter_on.eq(1).all()
-            assert metrics.variant_id.eq(5).all() and steps[-1] == 1998848
+            assert steps[-1] == 1998848
             series.append(metrics.heldout_safe_success.values)
             totals = metrics.filter(regex="^steps_difficulty_bin").iloc[-1].to_numpy().reshape(3,3).sum(1)
             assert totals.sum() == steps[-1]
@@ -57,16 +57,16 @@ def main():
         y=100*curves[i]
         a.plot(steps/1e6,y.mean(0),color=c,label=name,lw=1.8,ls=['-','--','-.'][i])
         a.fill_between(steps/1e6,y.mean(0)-y.std(0),y.mean(0)+y.std(0),color=c,alpha=.095)
-    a.set(xlabel="PPO steps (millions)",ylabel="Safe success (%)",ylim=(0,63),title="A   Held-out learning curves")
+    a.set(xlabel="PPO steps (millions)",ylabel="Safe success (%)",ylim=(0,100),title="A   Held-out learning curves")
     a.legend(frameon=False,fontsize=8,loc='lower right')
     b.axvline(0,lw=.9,color='.38')
     for i,(data,idx) in enumerate([(outcomes[:,:,0],0),(outcomes[:,:,0],1),(auc,0),(auc,1)]):
         d=100*(data[2]-data[idx])
         b.errorbar(d.mean(),3-i,xerr=t.ppf(.975,9)*d.std(ddof=1)/np.sqrt(10),fmt='o',color=COLORS[idx],capsize=3,lw=1.6)
     b.set(yticks=range(4),yticklabels=['AUC vs fixed','AUC vs uniform','Final vs fixed','Final vs uniform'],
-          xlabel="Difference (percentage points)",title="B   Adaptive minus baseline",ylim=(-.6,3.6),xlim=(-7.5,7))
+          xlabel="Difference (percentage points)",title="B   Adaptive minus baseline",ylim=(-.6,3.6))
     b.tick_params(axis='y',labelsize=8)
-    fig.savefig(HERE/'images/v5_learning.pdf')
+    fig.savefig(HERE/'images/learning.pdf')
     fig,(a,b)=plt.subplots(1,2,figsize=(7.05,2.45),layout='constrained')
     for y in stages[2]:
         a.step(np.arange(len(y))*8192/1e6,y,where='post',color=COLORS[2],alpha=.32,lw=1.25)
@@ -81,7 +81,7 @@ def main():
         left+=width
     b.set(yticks=range(3),yticklabels=NAMES,xlim=(0,100),ylim=(2.5,-1.4),xlabel='Share of PPO steps (%)',title='B   Realized training exposure')
     b.legend(frameon=False,loc='upper center',ncol=3,fontsize=8,columnspacing=1,handlelength=1.1)
-    fig.savefig(HERE/'images/v5_exposure.pdf')
+    fig.savefig(HERE/'images/exposure.pdf')
 
 if __name__ == '__main__':
     main()

@@ -1,4 +1,10 @@
-.venv
-logs
-*__pycache__
-*.DS_Store
+.venv/
+logs/
+__pycache__/
+.DS_Store
+report/*.aux
+report/*.bbl
+report/*.blg
+report/*.log
+report/*.out
+report/*.synctex.gz

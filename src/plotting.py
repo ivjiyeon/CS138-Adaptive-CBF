@@ -1,28 +1,3 @@
-"""Plots over trained runs: multi-run comparison figures, per-run evaluation report, protocol figure.
-
-Used by evaluate.py (per-run report), run_protocol.py (protocol figure) and as a command line tool:
-
-    python -m src.plotting --runs_dir runs/experiments --space_dim 2
-    # reads   runs/experiments/dim2/<method>/seed*/{metrics.csv,train_losses.csv,final_evaluation.csv}
-    # writes  results/experiments/dim2/   (mirrors the runs folder, see src/paths.py)
-
-Files written for a dim<D> results folder:
-    learning_curve_training.png   safe success / collision / violation rate on the TRAINING categories vs. steps
-    category_rates.png              final-evaluation safe success and collision rate per category (selected filter)
-    rewards.png                   total reward per step (task + CBF terms) vs. training steps
-    heldout_generalization.png    final performance on each never-trained-on category (200-episode evaluation)
-    curriculum_behavior.png       sampling probabilities and per-category violation rate over time
-    filter_gap.png                policy with CBF filter on vs. off
-    safety_vs_efficiency.png      safe success vs. path efficiency / goal rate
-    training_losses.png           PPO policy / value loss, entropy, KL, clip fraction, rewards
-    evaluation_losses.png         critic loss, episode return and CBF penalty
-    summary.csv                   final mean +- std of the main metrics per method
-    experiments_report.md         Markdown report (tables, differences, p-values), see src/legacy/report.py
-
-Per-run evaluation report (plot_evaluation / write_latex_table) and the protocol comparison
-(plot_protocol_comparison) are written by evaluate.py and run_protocol.py.
-"""
-import argparse
 import csv
 import glob
 import os
@@ -36,25 +11,13 @@ from matplotlib.ticker import FuncFormatter
 
 from src.config import ALL_CATEGORIES, HELD_OUT_CATEGORIES
 from src.curricula.staged import TIERS
-from src.curricula.skills import SKILLS
-from src.paths import results_directory_for
 
-METHOD_ORDER = ["rl", "cbf", "cbf_fixed", "cbf_adaptive", "cbf_learnability", "cbf_adaptive_pref", "sparse_only", "curriculum"]
+METHOD_ORDER = ["cbf", "cbf_fixed", "cbf_adaptive"]
 METHOD_LABELS = {
-    "rl": "Standard RL",
     "cbf": "CBF + uniform",
     "cbf_fixed": "CBF-RL + fixed curriculum",
     "cbf_adaptive": "CBF-RL + adaptive curriculum",
-    "cbf_adaptive_v5": "CBF + adaptive V5",
-    "cbf_learnability": "CBF + continuous learnability",
-    "cbf_progress": "CBF-aware learning progress",
-    "cbf_adaptive_pref": "CBF-RL + adaptive curriculum + adaptive safety",
-    "sparse_only": "Stage 1: sparse only",
-    "curriculum": "Stage 2: + adaptive curriculum (continued from stage 1)",
 }
-# Methods drawn in the comparison figures unless --methods says otherwise.
-DEFAULT_GRAPH_METHODS = ("cbf", "cbf_learnability")
-# Optional via --methods: "rl", "cbf_fixed", "cbf_adaptive", "cbf_adaptive_pref"
 SUMMARY_METRICS = ("safe_success", "collision_rate", "goal_rate",
                    "violation_rate", "violation_magnitude", "path_efficiency")
 FINAL_EVALUATION_METRICS = ("violation_rate", "violation_magnitude", "intervention_magnitude",
@@ -64,7 +27,7 @@ FINAL_EVALUATION_METRICS = ("violation_rate", "violation_magnitude", "interventi
 
 # ====================================================================== data loading
 def read_metrics_csv(path):
-    """Read a numeric CSV (such as metrics.csv written by train.py) into column arrays.
+    """Read a numeric CSV (such as metrics.csv written by train_parallel.py) into column arrays.
 
     Args:
         path: str. CSV file with a header row; empty cells are read as NaN.
@@ -134,12 +97,8 @@ def discover_runs(runs_dir, space_dim, method_names=None):
             final_path = os.path.join(seed_directory, "final_evaluation.csv")
             losses_path = os.path.join(seed_directory, "train_losses.csv")
             stage_path = os.path.join(seed_directory, "curriculum.csv")
-            probe = os.path.join(seed_directory, "difficulty.csv")
-            on_probe = os.path.join(seed_directory, "difficulty_on.csv")
             run_list.append({
                 "stages": read_metrics_csv(stage_path) if os.path.isfile(stage_path) else None,
-                "on_probe": read_metrics_csv(on_probe) if os.path.isfile(on_probe) else None,
-                "probe": read_metrics_csv(probe) if os.path.isfile(probe) else None,
                 "seed": os.path.basename(seed_directory),
                 "metrics": read_metrics_csv(metrics_path),
                 "train_losses": read_metrics_csv(losses_path) if os.path.exists(losses_path) else None,
@@ -169,14 +128,9 @@ def method_color(method_name):
         RGBA tuple. A stable color so the same method looks identical in every figure.
     """
     fixed_colors = {
-        "cbf_progress": "#278456",
         "cbf": "#166690",
-        "cbf_learnability": "#cd571e",
         "cbf_adaptive": "#bf501f",
-        "cbf_adaptive_v5": "#77539c",
         "cbf_fixed": "#308458",
-        "sparse_only": "tab:orange",
-        "curriculum": "tab:blue",
     }  # same as the protocol bars
     if method_name in fixed_colors:
         return matplotlib.colors.to_rgba(fixed_colors[method_name])
@@ -476,24 +430,6 @@ def plot_category_rates(runs_by_method, space_dim, results_dir):
     return save_figure(figure, results_dir, "category_rates.png")
 
 
-def plot_rate_figures(runs_by_method, space_dim, results_dir):
-    if not all(run.get("probe") for runs in runs_by_method.values() for run in runs):
-        print("Run python -m src.diagnostics.sweep on the dimension directory for continuous rates.")
-        return
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4.4), layout="constrained")
-    for axis, key, title in zip(axes, ["safe_success", "collision_rate"], ["Safe success", "Collision"]):
-        for method, runs in runs_by_method.items():
-            levels = runs[0]["probe"]["difficulty"]
-            values = np.stack([run["probe"][key] for run in runs])
-            mean, spread = values.mean(0), values.std(0)
-            axis.plot(levels, mean, "o-", color=method_color(method), label=method_label(method))
-            axis.fill_between(levels, mean-spread, mean+spread, alpha=.15, color=method_color(method))
-        axis.set(xlim=(0,1), ylim=(0,1), xlabel="Difficulty", ylabel="Rate", title=title)
-        axis.grid(alpha=.2)
-        axis.legend(fontsize=9)
-    fig.suptitle(f"Continuous difficulty sweep · {space_dim}D · filter {selected_filter(runs_by_method)} · mean ± SD across seeds")
-    return save_figure(fig, results_dir, "rate_figures.png")
-
 
 def plot_rewards(runs_by_method, space_dim, results_dir, smoothing_window=5):
     """One combined graph of the total reward per step (task + CBF terms) during training.
@@ -537,7 +473,7 @@ def plot_rewards(runs_by_method, space_dim, results_dir, smoothing_window=5):
 
 
 # ====================================================================== plot 3
-def plot_stages(runs_by_method, results_dir):
+def plot_curriculum_behavior(runs_by_method, space_dim, results_dir):
     """Compare the requested episode mix to the actual fraction of PPO steps."""
     fig, axes = plt.subplots(len(runs_by_method), 2, figsize=(11, 2.7*len(runs_by_method)),
                              squeeze=False, layout="constrained")
@@ -545,7 +481,7 @@ def plot_stages(runs_by_method, results_dir):
     for (name, runs), (left, right) in zip(runs_by_method.items(), axes):
         steps = runs[0]["stages"]["step"]
         tiers, palette = TIERS, colors
-        width = len(SKILLS) if "prob_skill_sparse" in runs[0]["stages"] else 3
+        width = 3
         mix = np.mean([[r["stages"]["prob_"+tier] for tier in tiers] for r in runs], axis=0)
         left.stackplot(steps, mix, colors=palette, labels=tiers, step="post")
         left.set_ylabel(method_label(name), fontsize=9)
@@ -560,97 +496,6 @@ def plot_stages(runs_by_method, results_dir):
     return save_figure(fig, results_dir, "curriculum_behavior.png")
 
 
-def plot_curriculum_behavior(runs_by_method, space_dim, results_dir):
-    if all(r.get("stages") for runs in runs_by_method.values() for r in runs):
-        return plot_stages(runs_by_method, results_dir)
-    prefix = "sampling_prob_difficulty_bin"
-    continuous = {name: runs for name, runs in runs_by_method.items()
-                  if prefix+"0" in runs[0]["metrics"]}
-    if not continuous:
-        return plot_discrete_behavior(runs_by_method, space_dim, results_dir)
-    fig, axes = plt.subplots(len(continuous), 1, figsize=(10, 3.7*len(continuous)),
-                             squeeze=False, layout="constrained")
-    for (name, runs), (axis,) in zip(continuous.items(), axes):
-        count = sum(key.startswith(prefix) for key in runs[0]["metrics"])
-        rows = []
-        for index in range(count):
-            steps, values = stack_over_seeds(runs, prefix+str(index))
-            rows.append(values.mean(0))
-        ratios = np.asarray(rows)*count
-        spread = max(.05, np.abs(ratios-1).max())
-        mesh = axis.pcolormesh(steps, (np.arange(count)+.5)/count, ratios, shading="nearest",
-                               cmap="RdBu_r", vmin=1-spread, vmax=1+spread)
-        axis.set(title=method_label(name), xlabel="Training steps", ylabel="Count level" if "filter_on" in runs[0]["metrics"] else "Difficulty")
-        format_steps_axis(axis)
-        fig.colorbar(mesh, ax=axis, label="Probability / uniform probability")
-    fig.suptitle("Sampling probabilities at evaluation checkpoints · mean across seeds")
-    return save_figure(fig, results_dir, "curriculum_behavior.png")
-
-
-def plot_discrete_behavior(runs_by_method, space_dim, results_dir):
-    """Show how the adaptive curriculum reacts to the policy's weaknesses.
-
-    For every method whose name contains "adaptive" (one row each):
-      left  - stacked area of the category sampling probabilities over training,
-      right - heatmap of the unfiltered CBF violation rate per training category.
-    Both are averaged over seeds. (Uniform and fixed curricula are skipped: their logged
-    probabilities are not informative.)
-
-    Args:
-        runs_by_method: output of discover_runs.
-        space_dim: int. Used in the title and file name.
-        results_dir: str. Output folder.
-
-    Returns:
-        str or None. Path of the saved figure, or None if no adaptive run exists.
-    """
-    adaptive_methods = [name for name in runs_by_method if "adaptive" in name and name != "rl"]
-    if not adaptive_methods:
-        print("No adaptive-curriculum runs found; skipping curriculum behavior plot.")
-        return None
-    probability_prefix = "sampling_prob_"
-    category_names = [column_name[len(probability_prefix):]
-                      for column_name in runs_by_method[adaptive_methods[0]][0]["metrics"]
-                      if column_name.startswith(probability_prefix)]
-    figure, axes = plt.subplots(len(adaptive_methods), 2,
-                                figsize=(14, 4.2 * len(adaptive_methods)), squeeze=False)
-
-    for row_index, method_name in enumerate(adaptive_methods):
-        run_list = runs_by_method[method_name]
-        probability_axis, heatmap_axis = axes[row_index]
-
-        probability_series = []
-        violation_series = []
-        for category_name in category_names:
-            training_steps, probabilities = stack_over_seeds(run_list, f"sampling_prob_{category_name}")
-            _steps, violations = stack_over_seeds(run_list, f"violation_rate_{category_name}")
-            probability_series.append(probabilities.mean(axis=0))
-            violation_series.append(violations.mean(axis=0))
-
-        probability_axis.stackplot(training_steps, probability_series, labels=category_names, alpha=0.85)
-        probability_axis.set_ylim(0, 1)
-        probability_axis.set_ylabel("sampling probability")
-        probability_axis.set_title(f"{method_label(method_name)}: curriculum sampling distribution")
-        probability_axis.legend(fontsize=8, loc="upper left", ncol=2)
-
-        heatmap = heatmap_axis.imshow(np.array(violation_series), aspect="auto", origin="lower",
-                                      extent=[training_steps[0], training_steps[-1],
-                                              -0.5, len(category_names) - 0.5],
-                                      cmap="magma_r")
-        heatmap_axis.set_yticks(range(len(category_names)))
-        heatmap_axis.set_yticklabels(category_names)
-        heatmap_axis.set_title(f"CBF violation rate per category (filter {selected_filter(runs_by_method)})")
-        figure.colorbar(heatmap, ax=heatmap_axis, label="violation rate")
-        for axis in (probability_axis, heatmap_axis):
-            axis.set_xlabel("training environment steps")
-            format_steps_axis(axis)
-
-    figure.suptitle(f"Adaptive curriculum behavior ({space_dim}D, mean over seeds)")
-    figure.tight_layout()
-    return save_figure(figure, results_dir, "curriculum_behavior.png")
-
-
-# ====================================================================== plot 5
 def plot_filter_gap(runs_by_method, space_dim, results_dir):
     """Compare the policy with the CBF filter executed (on) vs. raw policy actions (off).
 
@@ -1040,118 +885,20 @@ def write_latex_table(result_rows, run_name, num_episodes, output_path):
 
 
 # ====================================================================== protocol comparison
-def metric_values(per_seed_rows, category_name, filter_state, metric_name):
-    """Collect one metric of one category across seeds.
-
-    Args:
-        per_seed_rows: list (one per seed) of row lists from read_final_evaluation_csv.
-        category_name: str. Category to look up.
-        filter_state: str. "off" (raw policy) or "on" (CBF filter executed).
-        metric_name: str. Column of final_evaluation.csv.
-
-    Returns:
-        np.ndarray, shape (num_seeds,). The values (NaN where the metric is undefined).
-    """
-    return np.array([row.get(metric_name, np.nan) for rows in per_seed_rows for row in rows
-                     if row["category"] == category_name and row["filter"] == filter_state], dtype=float)
-
-
-def mean_of(values):
-    """Args:
-        values: np.ndarray. Per-seed values, possibly containing NaN.
-
-    Returns:
-        float. NaN-ignoring mean, NaN if there is no valid value.
-    """
-    return float("nan") if values.size == 0 or np.all(np.isnan(values)) else float(np.nanmean(values))
-
-
-def std_of(values):
-    """Args:
-        values: np.ndarray. Per-seed values, possibly containing NaN.
-
-    Returns:
-        float. NaN-ignoring standard deviation, NaN if there is no valid value.
-    """
-    return float("nan") if values.size == 0 or np.all(np.isnan(values)) else float(np.nanstd(values))
-
-
-def plot_protocol_comparison(results, space_dim, results_dir):
-    """Bars per category comparing the two policies (rows: filter off / on).
-
-    Panels: safe success, collision, timeout, CBF violation rate (all steps) and CBF violation rate
-    over near-obstacle steps only. Error bars are the std over seeds.
-    Gray background marks categories that neither policy was trained on.
-
-    Args:
-        results: dict policy_name -> list (one per seed) of final-evaluation row lists
-            (run_protocol.load_protocol_results).
-        space_dim: int. Used in the title and file name.
-        results_dir: str. Output folder.
-
-    Returns:
-        str. Path of the saved figure.
-    """
-    import matplotlib.pyplot as plt
-    category_names = [category.name for category in ALL_CATEGORIES]
-    positions = np.arange(len(category_names))
-    policy_names = list(results)
-    bar_width = 0.8 / len(policy_names)
-    colors = {"sparse_only": "tab:orange", "curriculum": "tab:blue"}
-    metric_panels = [("safe_success", "Safe success rate (higher is better)"),
-                     ("collision_rate", "Collision rate (lower is better)"),
-                     ("timeout_rate", "Timeout rate (stuck; lower is better)"),
-                     ("violation_rate", "CBF violation rate, all steps\n(depends on outcome mix)"),
-                     ("violation_rate_near", "CBF violation rate, near-obstacle steps only\n(exposure-normalised)")]
-    first_rows = next(iter(results.values()))[0]   # drop panels missing in results of older code versions
-    metric_panels = [panel for panel in metric_panels if panel[0] in first_rows[0]]
-    figure, axes = plt.subplots(2, len(metric_panels), figsize=(5.2 * len(metric_panels), 8), squeeze=False)
-    for row_index, filter_state in enumerate(("off", "on")):
-        for column_index, (metric_name, metric_title) in enumerate(metric_panels):
-            axis = axes[row_index, column_index]
-            for policy_index, policy_name in enumerate(policy_names):
-                means = [mean_of(metric_values(results[policy_name], name, filter_state, metric_name))
-                         for name in category_names]
-                stds = [std_of(metric_values(results[policy_name], name, filter_state, metric_name))
-                        for name in category_names]
-                offset = (policy_index - (len(policy_names) - 1) / 2) * bar_width
-                axis.bar(positions + offset, means, bar_width, yerr=stds, capsize=2,
-                         color=colors[policy_name], edgecolor="black",
-                         label=METHOD_LABELS.get(policy_name, policy_name))
-            for category_position, category_name in enumerate(category_names):
-                if category_name.startswith("heldout"):
-                    axis.axvspan(category_position - 0.5, category_position + 0.5, color="gray", alpha=0.12)
-            axis.set_xticks(positions)
-            axis.set_xticklabels(category_names, rotation=30, ha="right", fontsize=8)
-            axis.set_title(f"{metric_title}\nCBF filter {filter_state.upper()}", fontsize=10)
-            axis.set_ylim(0, 1.05)
-            axis.grid(axis="y", alpha=0.3)
-    axes[0, 0].legend(fontsize=8, loc="upper right")
-    figure.suptitle(f"Stage 1 (sparse only) vs. stage 2 (adaptive curriculum on top) ({space_dim}D, mean +- std "
-                    f"over seeds; gray = held-out categories, never trained on)", y=1.0)
-    figure.tight_layout()
-    return save_figure(figure, results_dir, "protocol_comparison.png")
-
-
-def make_all_plots(runs_dir, space_dim, results_dir, method_names=None, write_report=True, final_episodes=200, filter_state=None):
+def make_all_plots(runs_dir, space_dim, results_dir, method_names=None, filter_state=None):
     """Load every run of one dimension and write all figures, the summary table and the report.
 
     Args:
         runs_dir: str. Folder containing dim2/, dim3/ (each with <method>/seed*/).
         space_dim: int. 2 or 3.
         results_dir: str. Output folder (created if needed).
-        method_names: optional iterable of method names to include. None = DEFAULT_GRAPH_METHODS
-            (CBF-RL, adaptive curriculum, and continuous learnability curriculum); if none of them
-            exists in runs_dir (for example the protocol folders), every method found is used.
-            Pass explicit names to choose others, e.g. ("rl", "cbf", "cbf_adaptive", "cbf_learnability").
-        write_report: bool. Also write experiments_report.md (the protocol writes its own report).
-        final_episodes: int. Episodes per category of the final evaluation, only quoted in the report.
+        method_names: optional iterable of method names to include. None = METHOD_ORDER
 
     Returns:
         list[str]. Paths of the saved files (empty if no run was found).
     """
     warnings.filterwarnings("ignore", category=RuntimeWarning)  # all-NaN means are expected early on
-    runs_by_method = discover_runs(runs_dir, space_dim, method_names=method_names or DEFAULT_GRAPH_METHODS)
+    runs_by_method = discover_runs(runs_dir, space_dim, method_names=method_names or METHOD_ORDER)
     if not runs_by_method and method_names is None:
         runs_by_method = discover_runs(runs_dir, space_dim)
     if not runs_by_method:
@@ -1172,19 +919,17 @@ def make_all_plots(runs_dir, space_dim, results_dir, method_names=None, write_re
         if filter_state == "off" and "filter_on" in metrics:
             metrics.update({k[4:]:v for k,v in metrics.items() if k.startswith("off_")})
         if filter_state == "on":
-            run["probe"] = run["on_probe"]
             if "filter_on" not in metrics:
                 curves_available = False
                 if not run["final_rows"]:
                     raise ValueError("Legacy checkpoints lack filter-on metrics and final evaluation")
     saved_paths = []
-    saved_paths = []
-    plot_functions = (plot_learning_curves, plot_heldout_curves, plot_early_updates, plot_category_rates, plot_rate_figures, plot_rewards, plot_heldout_generalization,
+    plot_functions = (plot_learning_curves, plot_heldout_curves, plot_early_updates, plot_category_rates, plot_rewards, plot_heldout_generalization,
                       plot_curriculum_behavior, plot_filter_gap, plot_safety_vs_efficiency,
                       plot_training_losses, plot_evaluation_losses)
     if not curves_available:
         print("No filter-on checkpoint history. Using final evaluations only.")
-        plot_functions = (plot_category_rates, plot_heldout_generalization, plot_filter_gap, plot_rate_figures)
+        plot_functions = (plot_category_rates, plot_heldout_generalization, plot_filter_gap )
     for plot_function in plot_functions:
         saved_path = plot_function(runs_by_method, space_dim, results_dir)
         if saved_path:
@@ -1193,42 +938,4 @@ def make_all_plots(runs_dir, space_dim, results_dir, method_names=None, write_re
     summary_path = write_summary_csv(runs_by_method, space_dim, results_dir)
     saved_paths.append(summary_path)
     print("saved", summary_path)
-    if write_report:
-        from src.legacy.report import write_experiments_report  # imported here: report.py imports this module
-        report_path = write_experiments_report(runs_by_method, runs_dir, space_dim, results_dir, final_episodes)
-        if report_path:
-            saved_paths.append(report_path)
-            print("saved", report_path)
     return saved_paths
-
-
-def main():
-    """Command-line entry point: load all runs of one dimension and write every figure.
-
-    Args:
-        None (reads --runs_dir, --space_dim and --results_dir from the command line).
-
-    Returns:
-        None. Prints the path of each saved file.
-    """
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--runs_dir", default="runs/experiments",
-                        help="folder containing dim2/, dim3/ (each with <method>/seed*/)")
-    parser.add_argument("--space_dim", type=int, default=2, choices=[2, 3])
-    parser.add_argument("--results_dir", default=None,
-                        help="where figures are saved (default: mirror of <runs_dir>/dim<D> under results/)")
-    parser.add_argument("--methods", nargs="+", default=None,
-                        help="methods to draw (default: cbf cbf_learnability); the first one is the "
-                             "reference of the report, e.g. --methods rl cbf cbf_adaptive cbf_learnability")
-    parser.add_argument("--final_episodes", type=int, default=200,
-                        help="episodes per category used by the final evaluation (only quoted in the report)")
-    arguments = parser.parse_args()
-    results_dir = arguments.results_dir or results_directory_for(
-        os.path.join(arguments.runs_dir, f"dim{arguments.space_dim}"))
-    if not make_all_plots(arguments.runs_dir, arguments.space_dim, results_dir, method_names=arguments.methods,
-                          final_episodes=arguments.final_episodes):
-        raise SystemExit(1)
-
-
-if __name__ == "__main__":
-    main()
