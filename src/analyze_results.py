@@ -63,6 +63,101 @@ def write_averages(frame, curves, output, state):
     return means, sd
 
 
+def plot_learning_comparison(curves, frame, summary, output, state):
+    """Plot checkpoint learning curves and adaptive paired differences from saved CSV results."""
+    history = pd.concat(curves, ignore_index=True)
+    fig, (curve_axis, difference_axis) = plt.subplots(
+        1, 2, figsize=(10, 4.2), gridspec_kw={'width_ratios': [1.35, 1]},
+        layout='constrained')
+    for method, values in history.groupby('method', sort=False):
+        grouped = values.groupby('step')['heldout_safe_success']
+        steps = grouped.mean().index.to_numpy()
+        means = grouped.mean().to_numpy() * 100
+        deviations = grouped.std(ddof=1).fillna(0).to_numpy() * 100
+        color = method_color(method)
+        curve_axis.plot(steps / 1e6, means, color=color, label=method_label(method), linewidth=1.8)
+        curve_axis.fill_between(steps / 1e6, means - deviations, means + deviations,
+                                color=color, alpha=.12)
+    curve_axis.set(xlabel='PPO steps (millions)', ylabel='Safe success (%)',
+                   ylim=(0, 100), title='A  Held-out performance at PPO checkpoints')
+    curve_axis.legend(frameon=False, fontsize=8, loc='lower right')
+
+    comparisons = (
+        ('heldout_safe_success', 'cbf', 'Final safe success: adaptive vs uniform'),
+        ('heldout_safe_success', 'cbf_fixed', 'Final safe success: adaptive vs fixed'),
+        ('heldout_auc', 'cbf', 'Learning AUC: adaptive vs uniform'),
+        ('heldout_auc', 'cbf_fixed', 'Learning AUC: adaptive vs fixed'),
+    )
+    difference_axis.axvline(0, color='.4', linestyle='--', linewidth=1)
+    for y, (metric, reference, label) in enumerate(comparisons):
+        result = summary[(summary.metric == metric) &
+                         (summary.reference == reference) &
+                         (summary.challenger == 'cbf_adaptive')]
+        if result.empty:
+            continue
+        result = result.iloc[0]
+        differences = (frame[metric].unstack('method')['cbf_adaptive']
+                       - frame[metric].unstack('method')[reference]).dropna().to_numpy() * 100
+        difference_axis.scatter(differences, y + np.linspace(-.12, .12, len(differences)),
+                                color=method_color('cbf_adaptive'), alpha=.45, s=18)
+        xerr = None
+        if result.seeds > 1 and np.isfinite([result.low, result.high]).all():
+            xerr = [[max(0, (result.delta - result.low) * 100)],
+                    [max(0, (result.high - result.delta) * 100)]]
+        difference_axis.errorbar(
+            result.delta * 100, y, xerr=xerr,
+            fmt='D', color=method_color('cbf_adaptive'), markeredgecolor='white',
+            capsize=3, linewidth=1.5, zorder=3)
+    difference_axis.set(
+        yticks=range(len(comparisons)), yticklabels=[item[2] for item in comparisons],
+        ylim=(len(comparisons) - .5, -.5),
+        xlabel='Paired change (percentage points)',
+        title='B  Paired differences (95% CI)')
+    difference_axis.tick_params(axis='y', labelsize=8)
+    difference_axis.grid(axis='x', alpha=.15)
+    seed_count = frame.index.get_level_values('seed').nunique()
+    fig.suptitle(f'Held-out evaluation · filter {state.upper()} · {seed_count} matched seeds')
+    fig.savefig(output/'learning_curve_comparison.png', dpi=180)
+    plt.close(fig)
+
+
+def plot_key_metrics(frame, output):
+    """Plot all headline evaluation metrics using per-seed final and checkpoint results."""
+    metric_specs = (
+        ('seen_safe_success', 'Seen safe success (filter on)'),
+        ('heldout_safe_success', 'Held-out safe success (filter on)'),
+        ('heldout_goal_rate', 'Held-out goal rate'),
+        ('heldout_collision_rate', 'Held-out collision rate'),
+        ('heldout_timeout_rate', 'Held-out timeout rate'),
+        ('seen_filter_off_safe_success', 'Seen safe success (filter off)'),
+        ('heldout_filter_off_safe_success', 'Held-out safe success (filter off)'),
+        ('heldout_auc', 'Learning-curve AUC'),
+    )
+    methods = list(frame.index.get_level_values('method').unique())
+    metric_specs = [(key, label) for key, label in metric_specs if key in frame]
+    y = np.arange(len(metric_specs))
+    height = .22
+    fig, axis = plt.subplots(figsize=(10, 5.6), layout='constrained')
+    for method_index, method in enumerate(methods):
+        offset = (method_index - (len(methods) - 1) / 2) * height
+        means = [frame.xs(method, level='method')[metric].mean() * 100
+                 for metric, _label in metric_specs]
+        deviations = [frame.xs(method, level='method')[metric].std(ddof=0) * 100
+                      for metric, _label in metric_specs]
+        axis.barh(y + offset, means, height=height, xerr=deviations,
+                  color=method_color(method), label=method_label(method),
+                  error_kw={'capsize': 2, 'linewidth': 1})
+    axis.set(yticks=y, yticklabels=[label for _metric, label in metric_specs],
+             xlim=(0, 100), xlabel='Percent (mean ± SD across seeds)',
+             title='Headline evaluation metrics')
+    axis.invert_yaxis()
+    axis.grid(axis='x', alpha=.2)
+    axis.set_axisbelow(True)
+    axis.legend(frameon=False, loc='lower right')
+    fig.savefig(output/'evaluation_metrics.png', dpi=180)
+    plt.close(fig)
+
+
 def plot_paired(frame, summary, output, state):
     """Show individual paired differences so seed variability remains visible."""
     metrics = [('heldout_auc', 'Learning curve AUC'),
@@ -162,6 +257,14 @@ def compare(root, output, methods, state="on"):
                     if not np.isfinite(group[key]).all():
                         raise ValueError(f"Invalid {key} in {folder}")
                     row[f'{split}_{key}'] = group[key].mean()
+            if state == 'on':
+                for split in ('seen', 'heldout'):
+                    filter_off = final[(final['filter'] == 'off') & (final['split'] == split)]
+                    if filter_off.empty or filter_off.category.duplicated().any():
+                        raise ValueError(f"Missing or duplicated off {split} results in {folder}")
+                    if not np.isfinite(filter_off['safe_success']).all():
+                        raise ValueError(f"Invalid filter-off {split} safe success in {folder}")
+                    row[f'{split}_filter_off_safe_success'] = filter_off['safe_success'].mean()
             if 'filter_on' in metrics or state == 'off':
                 prefix = 'off_' if state == 'off' and 'filter_on' in metrics else ''
                 steps = metrics.step.to_numpy()
@@ -210,6 +313,10 @@ def compare(root, output, methods, state="on"):
     means, sd = write_averages(frame, curves, output, state)
     write_findings(summary, output, state, frame, means, sd)
     plot_paired(frame, summary, output, state)
+    if state == 'on':
+        if curves:
+            plot_learning_comparison(curves, frame, summary, output, state)
+        plot_key_metrics(frame, output)
     return summary
 
 
@@ -234,6 +341,13 @@ def write_stage_diagnostics(directory, output, methods):
                        last_stage=stages[-1], ppo_steps=end,
                        probe_steps=history.probe_steps.iloc[-1],
                        probe_episode_steps=history.probe_episode_steps.iloc[-1])
+            # Completed episodes exclude open rollouts. Step counts include them.
+            for key, share in [('episodes', 'completed_episode_share'), ('steps', 'step_share')]:
+                bins = [f'{key}_difficulty_bin{i}' for i in range(9)]
+                if all(col in metrics for col in bins):
+                    counts = metrics[bins].iloc[-1].to_numpy().reshape(3, 3).sum(axis=1)
+                    for tier, count in zip(('easy', 'medium', 'hard'), counts):
+                        row[f'{tier}_{share}'] = count/counts.sum() if counts.sum() else np.nan
             for i in range(5):
                 row[f'stage_{i}_steps'] = durations[stages==i].sum()
             for state, prefix in [('on',''), ('off','off_')]:
@@ -251,7 +365,8 @@ def write_stage_diagnostics(directory, output, methods):
         pd.concat(reviews, ignore_index=True).to_csv(output/'stage_reviews.csv', index=False)
 
 
-def analyze_dimension(directory, output=None, methods=None, filter_state="both", expected_seeds=None):
+def analyze_dimension(directory, output=None, methods=None, filter_state="both", expected_seeds=None,
+                      policy_columns=5, policy_seed=0, layout_seed=10000):
     """Analyze the exact dim<N> directory selected by the shell or preset CLI."""
     if not directory.name.startswith("dim") or not directory.name[3:].isdigit():
         raise ValueError(f"Expected a dim<N> directory, got {directory}")
@@ -259,6 +374,9 @@ def analyze_dimension(directory, output=None, methods=None, filter_state="both",
         output = directory / "results"
     space_dim = int(directory.name[3:])
     selected = methods or list(STAGED_METHODS)
+    if policy_columns < 0:
+        raise ValueError("Policy column count must be nonnegative")
+    checkpoints = [directory/m/f"seed{policy_seed}"/"model.pt" for m in selected]
     for state in (("on", "off") if filter_state == "both" else (filter_state,)):
         if expected_seeds is not None:
             check_seeds(directory, selected, expected_seeds)
@@ -266,6 +384,12 @@ def analyze_dimension(directory, output=None, methods=None, filter_state="both",
         compare(directory, destination, selected, state)
         make_all_plots(str(directory.parent), space_dim, str(destination), method_names=selected,
                        filter_state=state)
+        if policy_columns and all(p.is_file() for p in checkpoints):
+            from src.visualization.policy_comparison import plot_final_policies
+            print("saved", plot_final_policies(directory, destination, selected, state,
+                                                policy_columns, policy_seed, layout_seed))
+        elif policy_columns:
+            print(f"Skipping trajectories. Missing checkpoints: {[str(p) for p in checkpoints if not p.is_file()]}")
     write_stage_diagnostics(directory, output, selected)
 
 
@@ -275,6 +399,11 @@ if __name__ == '__main__':
     parser.add_argument('--output_dir', type=Path, help='Override the results folder inside the selected dimension directory')
     parser.add_argument('--expected-seeds', type=int, default=10)
     parser.add_argument('--filter', choices=['on','off','both'], default='both')
+    parser.add_argument('--policy-columns', type=int, default=5,
+                        help='Number of evenly spaced difficulty samples (0 for CSV-only runs)')
+    parser.add_argument('--policy-seed', type=int, default=0, help='Training seed for illustrative trajectories')
+    parser.add_argument('--layout-seed', type=int, default=10000, help='First trajectory layout seed')
     args = parser.parse_args()
     analyze_dimension(args.dimension_dir, args.output_dir, filter_state=args.filter,
-                      expected_seeds=args.expected_seeds)
+                      expected_seeds=args.expected_seeds, policy_columns=args.policy_columns,
+                      policy_seed=args.policy_seed, layout_seed=args.layout_seed)

@@ -635,6 +635,32 @@ def stack_training_losses(run_list, column_name, smoothing_window):
     return training_steps, values
 
 
+def plot_training_diagnostics(methods_with_losses, results_dir, smoothing_window, *, include_reward=True):
+    """Use the same PPO panels for the standalone losses and the three-panel figure."""
+    panels = [("policy_loss", "Actor · clipped surrogate loss"),
+              ("value_loss", "Critic · return prediction MSE")]
+    if include_reward:
+        panels.append(("mean_step_reward", "Total reward per step (task + CBF terms)"))
+    size = (16, 4.5) if include_reward else (10, 3.25)
+    figure, axes = plt.subplots(1, len(panels), figsize=size, layout="constrained")
+    for axis, (key, title) in zip(axes, panels):
+        for name, runs in methods_with_losses.items():
+            steps, values = stack_training_losses(runs, key, smoothing_window)
+            mean, sd = values.mean(axis=0), values.std(axis=0)
+            color = method_color(name)
+            axis.plot(steps, mean, color=color, lw=2, label=method_label(name))
+            axis.fill_between(steps, mean-sd, mean+sd, color=color, alpha=.15)
+        axis.set(title=title, xlabel="PPO training steps")
+        axis.grid(alpha=.2)
+        format_steps_axis(axis)
+        # First possible timeout with 256 environments and a 1,000-step limit.
+        if include_reward and axis.dataLim.xmax >= 256_000:
+            axis.axvline(256_000, color="#414D59", ls=":", lw=1, zorder=1)
+    axes[0].legend(fontsize=9, loc="lower right")
+    filename = "training_diagnostics.png" if include_reward else "actor_critic_losses.png"
+    return save_figure(figure, results_dir, filename)
+
+
 def plot_training_losses(runs_by_method, space_dim, results_dir, smoothing_window=5):
     """Training losses and diagnostics of PPO, one line per method (mean +- std over seeds).
 
@@ -657,6 +683,10 @@ def plot_training_losses(runs_by_method, space_dim, results_dir, smoothing_windo
     if not methods_with_losses:
         print("No train_losses.csv found (runs made before loss logging); skipping training-loss plot.")
         return None
+
+    plot_training_diagnostics(methods_with_losses, results_dir, smoothing_window)
+
+    plot_training_diagnostics(methods_with_losses, results_dir, smoothing_window, include_reward=False)
 
     panels = [("policy_loss", "Policy loss (clipped surrogate)", False),
               ("value_loss", "Value loss (critic MSE, log scale)", True),

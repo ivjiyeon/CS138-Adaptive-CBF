@@ -1,0 +1,16 @@
+method,training_seed,layout_seed,difficulty,obstacles,filter,outcome,steps
+cbf,0,10000,0.1,3,on,Safe,82
+cbf,0,10001,0.3,4,on,Safe,89
+cbf,0,10002,0.5,6,on,Safe,96
+cbf,0,10003,0.7,7,on,Safe,92
+cbf,0,10004,0.9,8,on,Timeout,1000
+cbf_fixed,0,10000,0.1,3,on,Safe,80
+cbf_fixed,0,10001,0.3,4,on,Safe,85
+cbf_fixed,0,10002,0.5,6,on,Safe,88
+cbf_fixed,0,10003,0.7,7,on,Safe,99
+cbf_fixed,0,10004,0.9,8,on,Timeout,1000
+cbf_adaptive,0,10000,0.1,3,on,Safe,80
+cbf_adaptive,0,10001,0.3,4,on,Safe,80
+cbf_adaptive,0,10002,0.5,6,on,Safe,93
+cbf_adaptive,0,10003,0.7,7,on,Safe,96
+cbf_adaptive,0,10004,0.9,8,on,Safe,186

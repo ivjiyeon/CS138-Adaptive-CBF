@@ -49,9 +49,15 @@ The script checks the seed sets and reads saved CSVs. It writes means, standard 
 | Path | Contents |
 |---|---|
 | `runs/dim2/<method>/seed<N>/` | Checkpoint, metrics, curriculum, optimization logs and final evaluation |
-| `runs/dim2/results/filter_on/` | Primary comparisons, including findings.md and method_averages.csv |
+| `runs/dim2/results/filter_on/` | Primary comparisons, including `learning_curve_comparison.png` (learning curves and paired AUC/final-success differences) and `evaluation_metrics.png` (all headline metrics in the evaluation section) |
 | `runs/dim2/results/filter_off/` | Secondary evaluation without the safety filter |
 | `runs/dim2/results/` | stage_summary.csv and stage_reviews.csv |
+
+### Final policy examples
+
+Figure 3 in the report uses `runs/dim2/results/filter_on/training_diagnostics.png` directly. The three panels show actor loss, critic MSE and mean reward per step. Both filter folders use the same training logs. The dotted line assumes 256 environments and a 1,000-step episode limit.
+
+Analysis also writes `actor_critic_losses.png` and a matched trajectory grid with a CSV of outcomes under each filter state. The default uses seed 0 checkpoints, five difficulty midpoints and layout seeds 10000–10004. Each column uses the same layout and noise seed across methods. The examples are separate from the benchmark statistics. To change the number of columns, use `bash analyze_runs.sh --policy-columns 7`. Use `--policy-seed` and `--layout-seed` to change seeds, or `--policy-columns 0` to skip replay. Missing checkpoints leave CSV-based analysis available.
 
 ## Report and presentation
 

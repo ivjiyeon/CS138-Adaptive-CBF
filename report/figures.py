@@ -44,7 +44,32 @@ def load():
         outcomes.append(finals)
     return steps, np.array(curves), np.array(exposure), np.array(stages), np.array(outcomes)
 
+def check_first_timeout():
+    """Check the update spanning the first time limit in the analysis figure."""
+    first_limit = 256 * 1000
+    for method, name in zip(METHODS, NAMES):
+        checks = []
+        for seed in range(10):
+            folder = ROOT / method / f'seed{seed}'
+            log = pd.read_csv(folder/'train_losses.csv')
+            history = pd.read_csv(folder/'curriculum.csv')
+            steps = log.step.to_numpy()
+            # The training log records update ends, while the curriculum log
+            # records starts. Difference cumulative completions over each rollout.
+            assert np.array_equal(history.step, np.r_[0, steps[:-1]])
+            completed = history.filter(regex='^episodes_difficulty_bin').sum(axis=1).diff()
+            k = np.searchsorted(steps, first_limit)
+            checks.append([completed.iloc[k], completed.iloc[k+1],
+                           log.mean_step_reward.iloc[k-1], log.mean_step_reward.iloc[k],
+                           history.stage.iloc[:k+2].nunique()])
+        checks = np.array(checks)
+        print(name, 'episode endings and reward before/during first limit:', checks.mean(0)[:4],
+              'runs with both increases:', ((checks[:,1]>checks[:,0]) & (checks[:,3]>checks[:,2])).sum(),
+              'runs with a stage change:', (checks[:,4]>1).sum())
+
+
 def main():
+    check_first_timeout()
     steps, curves, shares, stages, outcomes = load()
     auc = np.sum((curves[:,:,1:]+curves[:,:,:-1])*.5*np.diff(steps),axis=2)/(steps[-1]-steps[0])
     for label, data in [('Final on',outcomes[:,:,0]),('Final off',outcomes[:,:,1]),('AUC',auc)]:
