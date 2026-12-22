@@ -332,7 +332,7 @@ In Figure~\ref{fig:training}, the clipped actor loss approaches zero as the lear
 
 
 \paragraph{Fluctuation near 250,000 steps.}
-The 256 environments start together, so initial episodes that last 1,000 steps time out together at $256{,}000$ aggregate steps (PPO update 32). From update 31 to 32, all 30 runs recorded more episode endings and higher reward. Under uniform sampling, mean endings rose from 17.2 to 136.5 per update and unsmoothed reward from 0.099 to 0.250 per step. No curriculum stage changed. Simultaneous resets could replace stalled trajectories with fresh opportunities for progress, shifting rewards and critic targets. 
+The 256 environments start together, so initial episodes that last 1,000 steps time out together at $256{,}000$ aggregate steps (PPO update 32). From update 31 to 32, all 30 runs recorded more episode endings and higher reward. Under uniform sampling, mean endings rose from 17.2 to 136.5 per update and unsmoothed reward from 0.099 to 0.250 per step. No curriculum stage changed. Simultaneous resets could replace stalled trajectories with fresh opportunities for progress, fluctuating rewards and loss values. 
 
 
 \subsection{Experimental Results}
