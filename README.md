@@ -58,18 +58,3 @@ The script checks the seed sets and reads saved CSVs. It writes means, standard 
 Figure 3 in the report uses `runs/dim2/results/filter_on/training_diagnostics.png` directly. The three panels show actor loss, critic MSE and mean reward per step. Both filter folders use the same training logs. The dotted line assumes 256 environments and a 1,000-step episode limit.
 
 Analysis also writes `actor_critic_losses.png` and a matched trajectory grid with a CSV of outcomes under each filter state. The default uses seed 0 checkpoints, five difficulty midpoints and layout seeds 10000–10004. Each column uses the same layout and noise seed across methods. The examples are separate from the benchmark statistics. To change the number of columns, use `bash analyze_runs.sh --policy-columns 7`. Use `--policy-seed` and `--layout-seed` to change seeds, or `--policy-columns 0` to skip replay. Missing checkpoints leave CSV-based analysis available.
-
-## Report and presentation
-
-The [seven-page paper](report/main_final.pdf) and [LaTeX source](report/main_final.tex) report the 30 runs in `runs/dim2/` with route-certified evaluation. The [five-minute PowerPoint](report/presentation.pptx) includes timed speaker notes. A [PDF copy](report/presentation.pdf) is also available.
-
-To regenerate the paper figures and print the paired differences, run the commands below from the repository root. The statistics in the text and slides are specific to this run set.
-
-```bash
-python report/figures.py
-cd report
-pdflatex main_final.tex
-bibtex main_final
-pdflatex main_final.tex
-pdflatex main_final.tex
-```
